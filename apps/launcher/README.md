@@ -42,7 +42,7 @@ npm test           # run the scanner test suite
 npm run dist       # build a Windows installer into dist/
 ```
 
-The first launch scans your PC automatically. Data lives in `%APPDATA%/game-launcher` (`library.db`, `icons/`, `logs/`).
+The first launch scans your PC automatically. Data lives in `%APPDATA%/Orus` (`library.db`, `icons/`, `logs/`).
 
 ## Using a controller
 
@@ -64,35 +64,21 @@ Controllers must be exposed by Chromium's [Gamepad API with the standard mapping
 
 ## Publishing a release
 
-The version is already set to `1.4.0` in `package.json` and `package-lock.json`. Before publishing, run:
+The launcher lives in the `dnielpy/Orus` monorepo, in `apps/launcher`. The version is set in `package.json` and `package-lock.json` (`2.0.0`). Installers are built by GitHub Actions on Windows, not on a Mac.
+
+1. Bump the version in both files, commit and push to `main`. The [Launcher workflow](https://github.com/dnielpy/Orus/actions) builds the installer and keeps it as the `orus-windows` artifact. Test that installer on Windows over the previous version.
+2. Tag the tested commit with the same version and push the tag:
 
 ```bash
-cd /Users/macbook/Documents/game-launcher
-npm ci
-npm test
-npm run build
+git tag -a v2.0.0 -m "Orus 2.0.0"
+git push origin v2.0.0
 ```
 
-On a Windows 10/11 PC, run `npm run dev` with a real controller. Check all three skins, a library larger than one screen, launching and returning from a game, search with the on-screen keyboard, dropdowns, profile/statistics/hardware windows, screenshot close, cancelling a destructive confirmation, onboarding, disconnect/reconnect and switching to another app. Also check keyboard and mouse navigation. `npm run dist` creates `dist/Orus-Setup-1.4.0.exe` for a local installer/upgrade test.
+The tag **must match** `apps/launcher/package.json`. The workflow then publishes a [GitHub Release](https://github.com/dnielpy/Orus/releases) with `Orus-Setup-2.0.0.exe`. Installed launchers check `dnielpy/Orus` releases shortly after startup and every six hours (**Settings → Updates**). Keep `appId: com.dnielpy.gamelauncher` unchanged so the installer upgrades the same application.
 
-Review the changes, then commit and push them to `main`:
+## Account, sync and the Steam cache
 
-```bash
-git add README.md package.json package-lock.json src/renderer/src src/shared/gamepad.ts tests/gamepad.test.ts
-git commit -m "feat: show the most played game above each weekly bar"
-git push origin main
-```
-
-Open [Build Windows installer](https://github.com/dnielpy/game-launcher/actions), wait for the `main` build to pass, and download the `orus-windows` artifact. Test that installer on Windows over the previous version and verify that your library/profile remain available. When ready to publish that tested commit:
-
-```bash
-git tag -a v1.4.0 -m "Orus 1.4.0: game badges on the weekly playtime chart"
-git push origin v1.4.0
-```
-
-The tag **must match** the package version. The tag workflow builds on Windows and publishes a [GitHub Release](https://github.com/dnielpy/game-launcher/releases) with `Orus-Setup-1.4.0.exe`. Confirm the release is published (not draft/prerelease), with the installer attached, and edit its notes to describe the release. A push to `main` alone only creates a build artifact; it does not publish an update.
-
-Existing installations check GitHub shortly after startup and every six hours. Users can also open **Settings → Updates → Check for updates → Download and install → Restart and install**. The updater discovers the new `.exe` from the GitHub release; no separate update manifest is needed. Keep `appId: com.dnielpy.gamelauncher` unchanged so the installer upgrades the same application.
+Settings → Account signs the PC in to an Orus server (`http://192.168.20.188:3030` by default). The launcher then sends its library, play sessions, profile and images to the server every five minutes and after each game; offline it keeps everything in SQLite and retries. The Steam tab talks to the server's Steam cache through that account (the token never reaches the renderer), and can add `<cache IP> lancache.steamcontent.com` to the Windows hosts file through a UAC prompt.
 
 ## Project layout
 

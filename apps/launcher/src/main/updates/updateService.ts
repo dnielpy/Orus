@@ -8,7 +8,7 @@ import { log } from '../logger'
 import { compareVersions, parseRelease, SpeedMeter, type ReleaseInfo } from './releases'
 
 /** Where releases are published. The installer of the latest release is what gets downloaded. */
-export const UPDATE_REPOSITORY = 'dnielpy/game-launcher'
+export const UPDATE_REPOSITORY = 'dnielpy/Orus'
 
 const CHECK_DELAY_MS = 15_000
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
