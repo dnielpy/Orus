@@ -1,0 +1,16 @@
+# Orus: /api goes to the api (which reaches the Steam engine on the host), everything else is the web app.
+:80 {
+	encode zstd gzip
+
+	request_body /api/sync/media/* {
+		max_size 30MB
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy web:80
+	}
+}

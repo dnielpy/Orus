@@ -7,6 +7,70 @@ x-logging: &logging
     max-file: "3"
 
 services:
+  # The account database: users, their PCs, the synced libraries and play sessions
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  # FastAPI: accounts, the launchers' sync, the merged library and the way to the Steam engine
+  api:
+    build:
+      context: apps/api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MEDIA_ROOT: /media
+      # The engine runs on the host (systemd --user orus-engine)
+      ENGINE_URL: http://host.docker.internal:${ENGINE_PORT:-3031}
+      ENGINE_TOKEN: ${ENGINE_TOKEN:?Set ENGINE_TOKEN, the secret shared with the engine}
+      LANCACHE_IP: ${LANCACHE_IP:-192.168.20.197}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      TZ: ${TZ:-America/Havana}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      # Covers, banners, icons and profile photos the launchers upload
+      - media:/media
+    logging: *logging
+
+  # The web app: the launcher's Cinema UI, built and served as files
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    ports:
+      # The web, with /api sent to the api
+      - "${WEB_PORT:-3030}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    logging: *logging
+
   # Lancache: caches what Steam downloads, so a game is downloaded from the internet only once and then served from
   # the external disk to every PC on the network. Steam uses it when lancache.steamcontent.com resolves to this server
   # (README: the line in the Windows hosts file).
@@ -66,3 +130,7 @@ services:
         bind:
           create_host_path: false
     logging: *logging
+
+volumes:
+  pgdata:
+  media:
