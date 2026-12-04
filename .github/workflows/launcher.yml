@@ -1,0 +1,71 @@
+name: Launcher
+
+# Every push that touches apps/launcher builds the Windows installer as a downloadable artifact.
+# A version tag (v2.0.0) also publishes a GitHub release, which installed launchers check for updates.
+# The tag must match apps/launcher/package.json.
+on:
+  push:
+    branches: [main]
+    paths: ['apps/launcher/**', '.github/workflows/launcher.yml']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: apps/launcher
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/launcher/package-lock.json
+
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match apps/launcher/package.json version $version"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Type-check and compile
+        run: npm run build
+
+      - name: Package the installer
+        run: npx electron-builder --win --publish never
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: orus-windows
+          path: apps/launcher/dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apps/launcher/dist/*.exe
+          generate_release_notes: true
