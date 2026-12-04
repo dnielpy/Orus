@@ -102,7 +102,7 @@ export function UpdatesSection() {
             </div>
           )}
 
-          {status.state === 'downloaded' && <p className="text-sm text-muted">Downloaded and verified. Orus will close, install the update and open again.</p>}
+          {status.state === 'downloaded' && <p className="text-sm text-muted">Downloaded and verified. Restart now, or it installs by itself the next time you close Orus.</p>}
           {status.state === 'installing' && <p className="text-sm text-muted">Installing. Orus will open again in a moment.</p>}
 
           {status.latest.notes && (

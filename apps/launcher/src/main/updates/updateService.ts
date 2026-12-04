@@ -17,6 +17,8 @@ const PROGRESS_INTERVAL_MS = 250
 /**
  * Checks GitHub for a newer release, downloads its installer with live progress,
  * verifies it and runs it silently. The installer replaces the app and starts it again.
+ * Scheduled checks download a new version by themselves; it installs on "Restart and install"
+ * or, at the latest, when Orus closes.
  */
 export class UpdateService {
   private status: UpdateStatus = {
@@ -31,6 +33,7 @@ export class UpdateService {
   private installerPath: string | null = null
   private abort: AbortController | null = null
   private timer: NodeJS.Timeout | null = null
+  private automatic = false
 
   constructor(private readonly onStatus: (status: UpdateStatus) => void) {}
 
@@ -41,6 +44,7 @@ export class UpdateService {
   /** Checks shortly after start and then every few hours. Only packaged builds update themselves. */
   startSchedule(): void {
     if (!app.isPackaged) return
+    this.automatic = true
     setTimeout(() => void this.check(), CHECK_DELAY_MS)
     this.timer = setInterval(() => void this.check(), CHECK_INTERVAL_MS)
   }
@@ -81,6 +85,7 @@ export class UpdateService {
         checkedAt,
         latest: { version: release.version, notes: release.notes, publishedAt: release.publishedAt, sizeBytes: release.asset.size }
       })
+      if (this.automatic) void this.download()
     } catch (error) {
       log.warn('Update check failed', error)
       this.set({ state: 'error', error: error instanceof Error ? error.message : String(error) })
@@ -153,11 +158,21 @@ export class UpdateService {
 
   /** Runs the installer silently and quits. The installer starts Orus again when it finishes. */
   install(): void {
-    if (!this.installerPath || this.status.state !== 'downloaded') return
-    this.set({ state: 'installing' })
-    const child = spawn(this.installerPath, ['/S', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: false })
-    child.unref()
+    if (!this.runInstaller(true)) return
     setTimeout(() => app.quit(), 500)
+  }
+
+  /** Called while Orus closes: a downloaded update installs then, without opening Orus again. */
+  installOnQuit(): void {
+    this.runInstaller(false)
+  }
+
+  private runInstaller(reopen: boolean): boolean {
+    if (!this.installerPath || this.status.state !== 'downloaded') return false
+    this.set({ state: 'installing' })
+    const child = spawn(this.installerPath, reopen ? ['/S', '--force-run'] : ['/S'], { detached: true, stdio: 'ignore', windowsHide: false })
+    child.unref()
+    return true
   }
 
   private set(patch: Partial<UpdateStatus>): void {

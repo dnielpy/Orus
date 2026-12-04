@@ -191,6 +191,7 @@ if (!hasLock) {
       scanService.cancel()
       playtime.stop()
       updates.stop()
+      updates.installOnQuit()
       account.stop()
     })
 
