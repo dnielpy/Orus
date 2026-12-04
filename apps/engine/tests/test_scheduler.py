@@ -232,24 +232,11 @@ def test_an_update_interrupts_a_long_download_which_resumes_after_it(steam) -> N
     assert state(s)["current"]["reached"] == 5001
 
 
-def test_a_game_about_to_finish_is_not_interrupted(steam) -> None:
+def test_an_update_always_pauses_the_download_even_near_its_end(steam) -> None:
     s = make(steam)
     s.enqueue("games", 570)
     tick(s, steam)
-    steam.prog = {"current": {"started_at": iso(steam.clock - 300)}, "speed": {"eta_seconds": 10 * 60}}
-    steam.acc.prefill_seconds = {int(steam.clock): 1}
-
-    s.enqueue("updates", 440)
-    assert tick(s, steam) == "finishing"
-    assert steam.stops == 0
-
-
-def test_an_untrusted_time_left_interrupts(steam) -> None:
-    s = make(steam)
-    s.enqueue("games", 570)
-    tick(s, steam)
-    # Started 20 seconds ago: its 5 minutes left mean nothing yet
-    steam.prog = {"current": {"started_at": iso(steam.clock - 20)}, "speed": {"eta_seconds": 300}}
+    steam.prog = {"current": {"started_at": iso(steam.clock - 300)}, "speed": {"eta_seconds": 60}}
     steam.acc.prefill_seconds = {int(steam.clock): 1}
 
     s.enqueue("updates", 440)
@@ -299,21 +286,64 @@ def test_a_failed_update_does_not_block_and_is_retried_then_dropped(steam) -> No
     assert "gave up" in state(s)["history"][0]["reason"]
 
 
-def test_cancel_by_hand_is_not_resumed(steam) -> None:
+def test_stopping_by_hand_pauses_and_keeps_it_in_the_queue(steam) -> None:
+    s = make(steam)
+    s.enqueue("games", 570)
+    s.enqueue("games", 440)
+    tick(s, steam)
+
+    assert s.cancel_current() == {"status": "pausing"}
+    assert steam.stops == 1
+    steam.end([app("Dota 2", "running")], exit_code=143, cancelled=True)
+    assert tick(s, steam) == "finished"
+
+    dota = state(s)["games"][0]
+    assert (dota["app_id"], dota["status"], dota["paused"]) == (570, "paused", True)
+    assert state(s)["history"] == []
+    # The paused one waits; the next one runs
+    assert tick(s, steam) == "started"
+    assert steam.started[-1] == ("download", [440])
+    with pytest.raises(SteamError):
+        s.pause("ffffffffffff")
+
+
+def test_paused_items_wait_until_resumed_and_then_run_next(steam) -> None:
+    s = make(steam)
+    first = s.enqueue("games", 570)
+    second = s.enqueue("games", 440)
+    s.pause(first["id"])
+    s.pause(second["id"])
+    assert tick(s, steam) is None
+    assert [item["status"] for item in state(s)["games"]] == ["paused", "paused"]
+    assert [item["app_id"] for item in s.status(steam.clock)["queue"]] == [570, 440]
+
+    s.resume(second["id"])
+    assert [item["app_id"] for item in state(s)["games"]] == [440, 570]
+    assert tick(s, steam) == "started"
+    assert steam.started[-1] == ("download", [440])
+
+
+def test_a_paused_update_does_not_interrupt_a_download(steam) -> None:
     s = make(steam)
     s.enqueue("games", 570)
     tick(s, steam)
+    update = s.enqueue("updates", 440)
+    s.pause(update["id"])
+    steam.prog = {"current": {"started_at": iso(steam.clock)}}
+    steam.acc.prefill_seconds = {int(steam.clock): 1}
+    assert tick(s, steam) == "running"
 
-    assert s.cancel_current() == {"status": "stopping"}
-    assert steam.stops == 1
-    steam.end([app("Dota 2", "running")], exit_code=143, cancelled=True)
+
+def test_removing_the_running_one_takes_it_out(steam) -> None:
+    s = make(steam)
+    item = s.enqueue("games", 570)
     tick(s, steam)
 
+    assert s.remove(item["id"]) == {"removed": item["id"]}
+    steam.end([app("Dota 2", "running")], exit_code=143, cancelled=True)
+    tick(s, steam)
     assert state(s)["games"] == []
     assert state(s)["history"][0]["result"] == "cancelled"
-    assert tick(s, steam) is None
-    with pytest.raises(SteamError):
-        s.cancel_current()
 
 
 def test_without_internet_it_stops_waits_and_resumes(steam) -> None:

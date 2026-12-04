@@ -209,6 +209,16 @@ def _remove(query, body, item_id):
     return SCHEDULER.remove(item_id)
 
 
+@route("POST", "/queue/items/(?P<item_id>[0-9a-f]+)/pause")
+def _pause(query, body, item_id):
+    return SCHEDULER.pause(item_id)
+
+
+@route("POST", "/queue/items/(?P<item_id>[0-9a-f]+)/resume")
+def _resume(query, body, item_id):
+    return SCHEDULER.resume(item_id)
+
+
 @route("POST", "/current/cancel")
 def _cancel(query, body):
     return SCHEDULER.cancel_current()

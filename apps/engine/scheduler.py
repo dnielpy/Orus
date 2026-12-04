@@ -1,9 +1,11 @@
-"""Orus's Steam scheduler: two queues and one worker that runs the prefill for one game at a time.
+"""Orus's Steam scheduler: one queue (updates first, then games) and one worker that runs the prefill for one game
+at a time.
 
-- Updates (of the games already in the cache) go first: one arriving while a game downloads interrupts it at once,
-  unless that game's time left is under 15 minutes (then it finishes first). An interrupted game goes back to the head
-  of the games queue as "paused_for_update" and resumes after the updates: what it had downloaded is in the cache, so
-  the prefill gets it back from there and only downloads the rest.
+- Updates (of the games already in the cache) go first: one arriving while a game downloads pauses it at once. The
+  interrupted game goes back to the head of the games as "paused_for_update" and resumes by itself after the updates:
+  what it had downloaded is in the cache, so the prefill gets it back from there and only downloads the rest.
+- Pausing (or stopping) a job by hand keeps it in the queue, paused, with what it reached, until it is resumed. Only
+  removing it takes it out.
 - Games are the downloads asked for from the library, in the order of their queue.
 - A download that stops without internet (Home Net says so, or it got stuck) waits for internet and resumes; one that
   fails with internet is retried after 1, 2, 5, 10 and 15 minutes, meanwhile the next ones run, and then it is dropped
@@ -34,9 +36,6 @@ RETRY_DELAYS = [60, 120, 300, 600, 900]
 # A download with no bytes this long is stuck: without internet it is stopped to wait; with internet, after longer
 STALL_SECONDS = 150
 STALL_ONLINE_SECONDS = 10 * 60
-# A game about to finish is not interrupted by an update; its time left is trusted after it has run a minute
-KEEP_IF_ETA_UNDER = 15 * 60
-ETA_TRUSTED_AFTER = 60
 # A started job whose run does not show up in prefill-status.json this long did not start
 START_GRACE_SECONDS = 90
 DEFAULT_INTERVAL_MINUTES = 60
@@ -157,7 +156,11 @@ class Scheduler:
                         return {"removed": item_id}
             current = state["current"]
             if current and current["id"] == item_id:
-                return self.cancel_current()
+                current["stopping"] = "remove"
+                self.save(state)
+                if self.steam.running():
+                    self.steam.stop()
+                return {"removed": item_id}
         raise SteamError(404, "It is not in the queues")
 
     def reorder(self, kind: str, ids: list[str]) -> list[dict[str, Any]]:
@@ -185,17 +188,48 @@ class Scheduler:
         raise SteamError(404, "It is not in the queues")
 
     def cancel_current(self) -> dict[str, Any]:
-        """Stops what runs for good: it goes to the history as cancelled and is not resumed."""
+        """Stops what runs. It stays in the queue, paused: stopping is pausing."""
+        with self.lock:
+            current = self.load()["current"]
+            if not current:
+                raise SteamError(409, "Nothing is running")
+            return self.pause(current["id"])
+
+    def pause(self, item_id: str) -> dict[str, Any]:
+        """Pauses a job: the running one stops and goes back to the head of its queue; a queued one waits there.
+        Nothing paused starts until it is resumed."""
         with self.lock:
             state = self.load()
             current = state["current"]
-            if not current:
-                raise SteamError(409, "Nothing is running")
-            current["stopping"] = "cancel"
-            self.save(state)
-            if self.steam.running():
-                self.steam.stop()
-            return {"status": "stopping"}
+            if current and current["id"] == item_id:
+                if current.get("kind") == "scan":
+                    raise SteamError(409, "The library check cannot be paused")
+                current["stopping"] = "pause"
+                self.save(state)
+                if self.steam.running():
+                    self.steam.stop()
+                return {"status": "pausing"}
+            for kind in KINDS:
+                for item in state[kind]:
+                    if item["id"] == item_id:
+                        item.update(paused=True, status="paused", retry_at=None, reason="Paused")
+                        self.save(state)
+                        return item
+        raise SteamError(404, "It is not in the queues")
+
+    def resume(self, item_id: str) -> dict[str, Any]:
+        """Resumes a paused job: it goes to the head of its queue, so it runs next (updates still go first)."""
+        with self.lock:
+            state = self.load()
+            for kind in KINDS:
+                for item in state[kind]:
+                    if item["id"] == item_id:
+                        item.update(paused=False, status="queued", retry_at=None, reason=None, attempt=0)
+                        state[kind].remove(item)
+                        state[kind].insert(0, item)
+                        self.save(state)
+                        return item
+        raise SteamError(404, "It is not in the queues")
 
     def request_check(self) -> dict[str, Any]:
         with self.lock:
@@ -245,7 +279,7 @@ class Scheduler:
             worker = "scanning" if current.get("kind") == "scan" else "downloading"
         elif state["blocked"]:
             worker = "blocked"
-        elif internet["online"] is False and (state["updates"] or state["games"]):
+        elif internet["online"] is False and any(not item.get("paused") for kind in KINDS for item in state[kind]):
             worker = "waiting_for_internet"
         return {
             "active": self.active,
@@ -253,6 +287,8 @@ class Scheduler:
             "current": {**current, "progress": progress} if current else None,
             "updates": state["updates"],
             "games": state["games"],
+            # The one queue, in the order it runs: updates, then games
+            "queue": [*state["updates"], *state["games"]],
             "history": state["history"][:20],
             "settings": state["settings"],
             "last_check": state["last_check"],
@@ -330,9 +366,11 @@ class Scheduler:
         return None
 
     def _next(self, state: dict[str, Any], now: float) -> tuple[dict[str, Any] | None, str | None]:
-        """The first update, else the first game, that is not waiting for its retry."""
+        """The first update, else the first game, that is not paused nor waiting for its retry."""
         for kind in KINDS:
             for item in state[kind]:
+                if item.get("paused"):
+                    continue
                 retry_at = ts(item.get("retry_at"))
                 if retry_at is None or retry_at <= now:
                     return item, kind
@@ -360,7 +398,7 @@ class Scheduler:
         return "started"
 
     def _follow(self, state: dict[str, Any], current: dict[str, Any], now: float) -> str:
-        """The job runs: stops it when it is stuck, and gives way to an update unless it is about to finish."""
+        """The job runs: stops it when it is stuck, and gives way to an update."""
         if current.get("kind") == "scan":
             return "scanning"
         if current.get("stopping"):
@@ -377,12 +415,9 @@ class Scheduler:
                     return self._stop(current, "offline")
                 if quiet >= STALL_ONLINE_SECONDS:
                     return self._stop(current, "stalled")
-        if current.get("kind") == "game" and any((ts(item.get("retry_at")) or 0) <= now for item in state["updates"]):
-            speed = progress.get("speed") or {}
-            eta = speed.get("eta_seconds")
-            age = now - (ts(game["started_at"]) or now) if game and game.get("started_at") else 0
-            if eta is not None and age >= ETA_TRUSTED_AFTER and eta < KEEP_IF_ETA_UNDER:
-                return "finishing"
+        if current.get("kind") == "game" and any(
+            not item.get("paused") and (ts(item.get("retry_at")) or 0) <= now for item in state["updates"]
+        ):
             return self._stop(current, "preempt")
         return "running"
 
@@ -419,8 +454,12 @@ class Scheduler:
             reached = max(reached, got)
         item["reached"] = reached
 
-        if stopping == "cancel":
+        if stopping in ("cancel", "remove"):
             self._history(state, current, "cancelled", app, now)
+            return
+        if stopping == "pause":
+            item.update(paused=True, status="paused", reason="Paused", retry_at=None)
+            state[self._queue_of(item)].insert(0, item)
             return
         if stopping == "preempt":
             item.update(status="paused_for_update", reason="Paused for an update", retry_at=None)
