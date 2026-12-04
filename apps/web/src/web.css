@@ -1,0 +1,4 @@
+/* The launcher is a full-screen window; the browser page scrolls inside the app like it does. */
+html {
+  color-scheme: dark;
+}
