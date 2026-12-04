@@ -64,7 +64,7 @@ Controllers must be exposed by Chromium's [Gamepad API with the standard mapping
 
 ## Publishing a release
 
-The launcher lives in the `dnielpy/Orus` monorepo, in `apps/launcher`. The version is set in `package.json` and `package-lock.json` (`2.0.4`). Installers are built by GitHub Actions on Windows, not on a Mac.
+The launcher lives in the `dnielpy/Orus` monorepo, in `apps/launcher`. The version is set in `package.json` and `package-lock.json` (`2.0.5`). Installers are built by GitHub Actions on Windows, not on a Mac.
 
 1. Bump the version in both files, commit and push to `main`. The [Launcher workflow](https://github.com/dnielpy/Orus/actions) builds the installer and keeps it as the `orus-windows` artifact. Test that installer on Windows over the previous version.
 2. Tag the tested commit with the same version and push the tag:

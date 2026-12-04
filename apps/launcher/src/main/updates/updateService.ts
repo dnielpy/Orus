@@ -11,7 +11,9 @@ import { compareVersions, parseRelease, SpeedMeter, type ReleaseInfo } from './r
 export const UPDATE_REPOSITORY = 'dnielpy/Orus'
 
 const CHECK_DELAY_MS = 15_000
-const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+const CHECK_INTERVAL_MS = 30 * 60 * 1000
+/** Coming back to the window checks again when the last check is older than this. */
+const FOCUS_RECHECK_MS = 5 * 60 * 1000
 const PROGRESS_INTERVAL_MS = 250
 
 /**
@@ -34,6 +36,7 @@ export class UpdateService {
   private abort: AbortController | null = null
   private timer: NodeJS.Timeout | null = null
   private automatic = false
+  private lastAttempt = 0
 
   constructor(private readonly onStatus: (status: UpdateStatus) => void) {}
 
@@ -41,12 +44,15 @@ export class UpdateService {
     return this.status
   }
 
-  /** Checks shortly after start and then every few hours. Only packaged builds update themselves. */
+  /** Checks shortly after start, every half hour and when the window comes back into focus. Only packaged builds update themselves. */
   startSchedule(): void {
     if (!app.isPackaged) return
     this.automatic = true
     setTimeout(() => void this.check(), CHECK_DELAY_MS)
     this.timer = setInterval(() => void this.check(), CHECK_INTERVAL_MS)
+    app.on('browser-window-focus', () => {
+      if (Date.now() - this.lastAttempt > FOCUS_RECHECK_MS) void this.check()
+    })
   }
 
   stop(): void {
@@ -58,6 +64,7 @@ export class UpdateService {
     if (['checking', 'downloading', 'installing'].includes(this.status.state)) return this.status
     // A downloaded installer stays ready; checking again would only throw it away.
     if (this.status.state === 'downloaded') return this.status
+    this.lastAttempt = Date.now()
     this.set({ state: 'checking', error: null })
 
     try {
@@ -73,12 +80,14 @@ export class UpdateService {
       const release = parseRelease(await response.json())
       const checkedAt = new Date().toISOString()
       if (!release || compareVersions(release.version, app.getVersion()) <= 0) {
+        log.info(`Update check: ${app.getVersion()} is current (latest release ${release?.version ?? 'none'})`)
         this.release = null
         this.set({ state: 'up-to-date', latest: null, checkedAt })
         return this.status
       }
       if (!release.asset) throw new Error(`Version ${release.version} has no Windows installer attached yet.`)
 
+      log.info(`Update check: ${release.version} is available (running ${app.getVersion()})`)
       this.release = release
       this.set({
         state: 'available',
