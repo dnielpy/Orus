@@ -1,8 +1,8 @@
 import { create } from 'zustand'
-import type { AppState, Game, HardwareInfo, LibraryRoot, MetadataProgress, PendingInstaller, ProfileState, ScanProgress, ScanSummary, SettingsState, SkinId, UpdateStatus } from '@shared/types'
+import type { AccountState, SteamLibrary, SteamStatus, AppState, Game, HardwareInfo, LibraryRoot, MetadataProgress, PendingInstaller, ProfileState, ScanProgress, ScanSummary, SettingsState, SkinId, UpdateStatus } from '@shared/types'
 
-export type View = 'home' | 'library' | 'emulators' | 'tools' | 'settings'
-export type SettingsModule = 'appearance' | 'updates' | 'locations' | 'emulation' | 'covers' | 'data' | 'about'
+export type View = 'home' | 'library' | 'steam' | 'emulators' | 'tools' | 'settings'
+export type SettingsModule = 'account' | 'appearance' | 'updates' | 'locations' | 'emulation' | 'covers' | 'data' | 'about'
 
 export interface ConfirmRequest {
   title: string
@@ -42,6 +42,16 @@ interface LauncherState {
   /** Null until loaded; loadHardware() asks for it once. */
   hardware: HardwareInfo | null
   loadHardware: () => Promise<HardwareInfo | null>
+  /** The Orus account this PC syncs to (on the web, the signed-in account). */
+  account: AccountState | null
+  /** The Steam cache's library and queues, loaded when something shows them. */
+  steamLibrary: SteamLibrary | null
+  steamStatus: SteamStatus | null
+  /** Why the Steam cache could not be read, if it could not. */
+  steamError: string | null
+  loadSteam: (what?: 'status' | 'library' | 'both') => Promise<void>
+  /** The Steam set-up guide is open. */
+  steamGuideOpen: boolean
   confirmRequest: ConfirmRequest | null
   /** Shows a confirmation dialog; resolves true when the user agrees. */
   confirm: (request: Omit<ConfirmRequest, 'resolve'>) => Promise<boolean>
@@ -98,6 +108,23 @@ export const useLauncher = create<LauncherState>((set, get) => ({
     return hardware
   },
   online: typeof navigator === 'undefined' ? true : navigator.onLine,
+  account: null,
+  steamLibrary: null,
+  steamStatus: null,
+  steamError: null,
+  steamGuideOpen: false,
+  loadSteam: async (what = 'both') => {
+    if (!get().account?.user) return
+    try {
+      const [status, library] = await Promise.all([
+        what === 'library' ? Promise.resolve(get().steamStatus) : window.api.steam.status(),
+        what === 'status' ? Promise.resolve(get().steamLibrary) : window.api.steam.library()
+      ])
+      set({ steamStatus: status, steamLibrary: library, steamError: null })
+    } catch (error) {
+      set({ steamError: errorMessage(error) })
+    }
+  },
   confirmRequest: null,
   confirm: (request) =>
     new Promise<boolean>((resolve) =>
@@ -187,6 +214,8 @@ export function connectEvents(): () => void {
     useLauncher.setState({ runningGameIds })
     void useLauncher.getState().refresh()
   })
+  const offAccount = window.api.account.onChanged((account) => useLauncher.setState({ account }))
+  void window.api.account.get().then((account) => useLauncher.setState({ account }))
   const offUpdates = window.api.updates.onStatus((update) => useLauncher.setState({ update }))
   void window.api.updates.get().then((update) => useLauncher.setState({ update }))
   void window.api.profile.get().then((profile) => useLauncher.setState({ profile }))
@@ -201,6 +230,7 @@ export function connectEvents(): () => void {
   window.addEventListener('online', checkOnline)
   window.addEventListener('offline', checkOnline)
   return () => {
+    offAccount()
     offFullscreen()
     window.removeEventListener('online', checkOnline)
     window.removeEventListener('offline', checkOnline)

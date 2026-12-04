@@ -5,8 +5,13 @@ import { removeFromLibrary } from '../removeGame'
 import { RequirementsCard } from './RequirementsCard'
 import { errorMessage, useLauncher } from '../store'
 import { Cover, Hero } from './GameArt'
+import { GameStatsTab } from './GameStatsTab'
+import { SteamGamePanel } from './SteamGamePanel'
+import { isWeb } from '../platform'
 
-type Tab = 'about' | 'manage'
+type Tab = 'about' | 'stats' | 'manage'
+
+const TAB_LABELS: Record<Tab, string> = { about: 'About', stats: 'Statistics', manage: 'Manage' }
 
 const SOURCE_NAMES: Record<string, string> = { steam: 'the Steam store', rawg: 'RAWG', steamgriddb: 'SteamGridDB' }
 const CATALOG_NAMES: Record<string, string> = { steam: 'Steam', rawg: 'RAWG', steamgriddb: 'SteamGridDB' }
@@ -187,10 +192,22 @@ function AboutTab({ game }: { game: Game }) {
             <dt className="text-muted">Size on disk</dt>
             <dd>{formatBytes(game.sizeBytes)}</dd>
           </div>
-          <div>
-            <dt className="text-muted">Installed in</dt>
-            <dd className="break-all">{game.installPath}</dd>
-          </div>
+          {game.devices ? (
+            <div>
+              <dt className="text-muted">On your PCs</dt>
+              {game.devices.map((device) => (
+                <dd key={device.id} className="flex justify-between gap-3">
+                  <span className="truncate">{device.name}</span>
+                  <span className="shrink-0 text-muted">{device.status === 'installed' ? formatPlaytime(device.playtimeSeconds) : 'Not installed'}</span>
+                </dd>
+              ))}
+            </div>
+          ) : (
+            <div>
+              <dt className="text-muted">Installed in</dt>
+              <dd className="break-all">{game.installPath}</dd>
+            </div>
+          )}
           {metadata?.storeUrl && (
             <button
               type="button"
@@ -201,7 +218,8 @@ function AboutTab({ game }: { game: Game }) {
             </button>
           )}
         </dl>
-        <RequirementsCard game={game} />
+        <SteamGamePanel game={game} />
+        {!isWeb() && <RequirementsCard game={game} />}
       </div>
 
       {zoomed && (
@@ -567,13 +585,24 @@ export function GameModal() {
               <h2 className={`font-display font-semibold leading-tight ${logo ? 'text-2xl' : 'text-4xl'}`}>{game.title}</h2>
               {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <PlayButton game={game} />
-              <button type="button" onClick={() => void toggleFavorite()} className="rounded-md bg-raised px-4 py-3 text-sm hover:bg-line" aria-pressed={game.favorite}>
-                {game.favorite ? '★ Favorite' : '☆ Add to favorites'}
-              </button>
-            </div>
-            <NotInstalledNotice game={game} />
+            {isWeb() ? (
+              game.devices && game.devices.length > 0 && (
+                <p className="text-sm text-muted">
+                  On {game.devices.map((device) => device.name).join(', ')}
+                  {game.favorite ? ', ★ favorite' : ''}
+                </p>
+              )
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-3">
+                  <PlayButton game={game} />
+                  <button type="button" onClick={() => void toggleFavorite()} className="rounded-md bg-raised px-4 py-3 text-sm hover:bg-line" aria-pressed={game.favorite}>
+                    {game.favorite ? '★ Favorite' : '☆ Add to favorites'}
+                  </button>
+                </div>
+                <NotInstalledNotice game={game} />
+              </>
+            )}
             <div className="grid grid-cols-4 gap-6 border-t border-line pt-5">
               <Stat label="Played" value={game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '0 h'} />
               <Stat label="Last played" value={formatRelative(game.lastPlayedAt)} />
@@ -584,7 +613,7 @@ export function GameModal() {
         </div>
 
         <div className="mt-8 flex gap-6 border-b border-line px-8" role="tablist">
-          {(['about', 'manage'] as const).map((item) => (
+          {(isWeb() ? (['about', 'stats'] as const) : (['about', 'stats', 'manage'] as const)).map((item) => (
             <button
               key={item}
               type="button"
@@ -593,12 +622,12 @@ export function GameModal() {
               onClick={() => setTab(item)}
               className={`-mb-px border-b-2 pb-3 text-sm font-semibold ${tab === item ? 'border-accent-bright text-ink' : 'border-transparent text-muted hover:text-ink'}`}
             >
-              {item === 'about' ? 'About' : 'Manage'}
+              {TAB_LABELS[item]}
             </button>
           ))}
         </div>
 
-        <div className="px-8 py-7">{tab === 'about' ? <AboutTab game={game} /> : <ManageTab game={game} />}</div>
+        <div className="px-8 py-7">{tab === 'about' ? <AboutTab game={game} /> : tab === 'stats' ? <GameStatsTab game={game} /> : <ManageTab game={game} />}</div>
       </div>
     </div>
   )

@@ -1,4 +1,5 @@
 import type { Game } from '@shared/types'
+import { mediaBase } from './platform'
 
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return 'Unknown'
@@ -51,11 +52,11 @@ export function titleHue(title: string): number {
 }
 
 export function iconUrl(iconPath: string | null): string | null {
-  return iconPath ? `media://icons/${encodeURIComponent(iconPath)}` : null
+  return iconPath ? `${mediaBase()}icons/${encodeURIComponent(iconPath)}` : null
 }
 
 export function mediaUrl(game: Game, file: string | null | undefined): string | null {
-  return file ? `media://games/${game.id}/${encodeURIComponent(file)}` : null
+  return file ? `${mediaBase()}games/${game.id}/${encodeURIComponent(file)}` : null
 }
 
 export function coverUrl(game: Game): string | null {
@@ -91,4 +92,23 @@ export function shortenPath(fullPath: string, max = 70): string {
     tail = next
   }
   return `${head}\\…\\${tail}`
+}
+
+/** "1.2 MB/s". */
+export function formatSpeed(bytesPerSecond: number): string {
+  return `${formatBytes(Math.max(1, bytesPerSecond))}/s`
+}
+
+/** "2 h 5 min", "12 min", "40 s". */
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${Math.max(0, Math.round(seconds))} s`
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.round((seconds % 3600) / 60)
+  if (hours === 0) return `${minutes} min`
+  return minutes > 0 ? `${hours} h ${minutes} min` : `${hours} h`
+}
+
+export function formatDateTime(iso: string | null): string {
+  if (!iso) return 'Never'
+  return new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 }

@@ -1,8 +1,9 @@
 import type { ProfileState } from '@shared/types'
 import { titleHue } from '../format'
+import { mediaBase } from '../platform'
 
 export function avatarUrl(profile: ProfileState | null): string | null {
-  return profile?.avatarFile ? `media://profile/${encodeURIComponent(profile.avatarFile)}` : null
+  return profile?.avatarFile ? `${mediaBase()}profile/${encodeURIComponent(profile.avatarFile)}` : null
 }
 
 /** Round profile picture: the photo, else the first letter of the name, else a plain silhouette. */

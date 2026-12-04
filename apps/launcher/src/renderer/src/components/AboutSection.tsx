@@ -3,7 +3,7 @@ import { useLauncher } from '../store'
 
 export const DEVELOPER = 'dnielpy'
 export const CONTACT_EMAIL = 'dnielquesada@gmail.com'
-export const REPOSITORY_URL = 'https://github.com/dnielpy/game-launcher'
+export const REPOSITORY_URL = 'https://github.com/dnielpy/Orus'
 
 /** Settings module: version, author and contact. */
 export function AboutSection() {
@@ -29,7 +29,7 @@ export function AboutSection() {
         <dt className="text-muted">Source code</dt>
         <dd>
           <button type="button" onClick={() => void window.api.openExternal(REPOSITORY_URL)} className="text-accent-bright underline-offset-4 hover:underline">
-            github.com/dnielpy/game-launcher
+            github.com/dnielpy/Orus
           </button>
         </dd>
       </dl>

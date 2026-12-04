@@ -3,6 +3,8 @@ import { formatHoursShort } from '../format'
 import { useLauncher } from '../store'
 import switchBadge from '../assets/switch-badge.png'
 import { Cover } from './GameArt'
+import { SteamBadge } from './SteamBadge'
+import { steamAppIdOf } from '@shared/steamGame'
 
 export function GameTile({ game, showPlaytime = false }: { game: Game; showPlaytime?: boolean }) {
   const select = useLauncher((state) => state.select)
@@ -23,6 +25,7 @@ export function GameTile({ game, showPlaytime = false }: { game: Game; showPlayt
         {!running && !game.needsReview && game.platform === 'switch' && (
           <img src={switchBadge} alt="Nintendo Switch" title="Nintendo Switch" draggable={false} className="absolute left-2 top-2 h-7 w-7 rounded-md shadow-[0_2px_8px_rgba(0,0,0,0.45)]" />
         )}
+        {!running && !game.needsReview && game.platform !== 'switch' && steamAppIdOf(game) !== null && <SteamBadge className="absolute left-2 top-2 h-7 w-7" />}
         {game.favorite && (
           <span className="absolute right-2 top-2 text-sm text-white drop-shadow" aria-label="Favorite">
             ★

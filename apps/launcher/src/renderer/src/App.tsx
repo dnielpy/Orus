@@ -6,6 +6,7 @@ import { OrusMark } from './components/OrusMark'
 import { ProfileModal } from './components/ProfileModal'
 import { ScanOverlay } from './components/ScanOverlay'
 import { StatsModal } from './components/StatsModal'
+import { SteamGuide } from './components/SteamGuide'
 import { HardwareView } from './views/HardwareView'
 import { CinemaShell } from './shell/CinemaShell'
 import { MosaicShell } from './shell/MosaicShell'
@@ -56,6 +57,7 @@ export function App() {
       <ProfileModal />
       <StatsModal />
       <HardwareView />
+      <SteamGuide />
       <ScanOverlay />
       <ConfirmDialog />
       <ResetScreen />

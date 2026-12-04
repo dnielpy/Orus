@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 import { AboutSection } from '../components/AboutSection'
+import { AccountSection } from '../components/AccountSection'
+import { isWeb } from '../platform'
 import { HANDHELD_ICON } from '../components/ConsoleIcon'
 import { CoversSection } from '../components/CoversSection'
 import { DataSection } from '../components/DataSection'
@@ -19,6 +21,13 @@ interface ModuleEntry {
 }
 
 const MODULES: ModuleEntry[] = [
+  {
+    id: 'account',
+    title: 'Account',
+    description: 'Your Orus account, sync between PCs and the Steam cache',
+    icon: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5',
+    render: () => <AccountSection />
+  },
   {
     id: 'appearance',
     title: 'Skins',
@@ -81,8 +90,10 @@ function ModuleIcon({ path }: { path: string }) {
 }
 
 export function SettingsView() {
-  const { settingsModule, openSettings, update } = useLauncher()
-  const current = MODULES.find((module) => module.id === settingsModule)
+  const { settingsModule, openSettings, update, account } = useLauncher()
+  // The web only reads what the launchers synced: nothing there changes a PC.
+  const modules = isWeb() ? MODULES.filter((module) => module.id === 'account' || module.id === 'about') : MODULES
+  const current = modules.find((module) => module.id === settingsModule)
 
   if (current) {
     return (
@@ -103,16 +114,16 @@ export function SettingsView() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 pb-10">
       <h1 className="font-display text-3xl font-semibold">Settings</h1>
-      <ScanCard />
+      {!isWeb() && <ScanCard />}
       <ul className="flex flex-col divide-y divide-line overflow-hidden rounded-lg bg-surface">
-        {MODULES.map((module) => (
+        {modules.map((module) => (
           <li key={module.id}>
             <button type="button" onClick={() => openSettings(module.id)} className="flex w-full items-center gap-4 px-5 py-4 text-left hover:bg-raised/60">
               <ModuleIcon path={module.icon} />
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">{module.title}</span>
                 <span className="block truncate text-sm text-muted">
-                  {module.id === 'updates' && updateReady ? `Orus ${update!.latest?.version} is ready to install` : module.description}
+                  {module.id === 'updates' && updateReady ? `Orus ${update!.latest?.version} is ready to install` : module.id === 'account' && account?.user ? `Signed in as ${account.user.displayName ?? account.user.username}` : module.description}
                 </span>
               </span>
               {module.id === 'updates' && updateReady && <span className="h-2 w-2 rounded-full bg-accent-bright" aria-label="Update available" />}

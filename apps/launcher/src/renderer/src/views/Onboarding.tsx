@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { ImportSummary, LibraryRoot, ScanMode } from '@shared/types'
+import { AccountForm } from '../components/AccountForm'
 import { Avatar } from '../components/Avatar'
 import { Cover } from '../components/GameArt'
 import { OrusMark } from '../components/OrusMark'
@@ -14,7 +15,7 @@ const WELCOME_COLORS = {
   '--color-accent-bright': '#3d8bff'
 } as CSSProperties
 
-const STEPS = ['welcome', 'profile', 'games', 'scan'] as const
+const STEPS = ['welcome', 'profile', 'account', 'games', 'scan'] as const
 type Step = (typeof STEPS)[number]
 
 function Slide({ active, children }: { active: boolean; children: ReactNode }) {
@@ -124,7 +125,7 @@ function ProfileStep({ active, onNext }: { active: boolean; onNext: () => void }
       }}
     >
       <h1 className="font-display text-4xl font-semibold tracking-tight">Who’s playing?</h1>
-      <p className="mt-3 text-muted">Your name and photo stay on this PC. No account needed.</p>
+      <p className="mt-3 text-muted">Your name and photo for Orus. They stay on this PC unless you sign in next.</p>
 
       <button type="button" onClick={() => void choosePhoto()} className="group relative mt-9 rounded-full" aria-label={profile?.avatarFile ? 'Change photo' : 'Add a photo'}>
         <Avatar profile={{ created: name.trim().length > 0, name, avatarFile: profile?.avatarFile ?? null }} className="h-32 w-32 transition-transform duration-200 group-hover:scale-[1.04]" textClass="text-5xl" />
@@ -182,6 +183,35 @@ function ChoiceCard({ selected, title, description, badge, icon, onClick }: { se
         {selected && <span className="h-2.5 w-2.5 rounded-full bg-accent-bright" />}
       </span>
     </button>
+  )
+}
+
+/** Optional: an Orus account shows the library on the web and lets every PC share one cache of Steam games. */
+function AccountStep({ onNext }: { onNext: () => void }) {
+  const account = useLauncher((state) => state.account)
+  return (
+    <div className="flex flex-col items-center text-center">
+      <h1 className="font-display text-4xl font-semibold tracking-tight">Your Orus account</h1>
+      <p className="mt-3 max-w-md text-muted">With an account your library, hours and covers also show on the web, every PC adds to them, and you can use the Steam cache. You can do this later in Settings.</p>
+      <div className="mt-8 w-full max-w-md rounded-xl bg-surface/80 px-6 py-6 backdrop-blur">
+        {account?.user ? (
+          <p className="text-left text-sm">
+            Signed in as <span className="font-semibold">{account.user.displayName ?? account.user.username}</span>.
+          </p>
+        ) : (
+          <AccountForm compact onDone={onNext} />
+        )}
+      </div>
+      <div className="mt-8 flex flex-col items-center gap-3">
+        {account?.user ? (
+          <PrimaryButton onClick={onNext}>Continue</PrimaryButton>
+        ) : (
+          <button type="button" onClick={onNext} className="text-sm text-muted underline-offset-4 hover:text-ink hover:underline">
+            Continue without an account
+          </button>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -446,7 +476,10 @@ export function Onboarding() {
           <WelcomeStep onNext={() => setStep('profile')} onRestored={(summary) => void onRestored(summary)} />
         </Slide>
         <Slide active={step === 'profile'}>
-          <ProfileStep active={step === 'profile'} onNext={() => setStep('games')} />
+          <ProfileStep active={step === 'profile'} onNext={() => setStep('account')} />
+        </Slide>
+        <Slide active={step === 'account'}>
+          <AccountStep onNext={() => setStep('games')} />
         </Slide>
         <Slide active={step === 'games'}>
           <GamesStep onStart={(mode) => void begin(mode)} />

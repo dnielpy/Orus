@@ -5,6 +5,7 @@ import { startOver } from '../resetApp'
 import { errorMessage, useLauncher } from '../store'
 import { Avatar } from './Avatar'
 import { Cover } from './GameArt'
+import { isWeb } from '../platform'
 
 function ProfileForm({ onDone }: { onDone: () => void }) {
   const { profile, setProfile, setError } = useLauncher()
@@ -45,7 +46,7 @@ function ProfileForm({ onDone }: { onDone: () => void }) {
     >
       <div className="text-center">
         <h2 className="font-display text-2xl font-semibold">{editing ? 'Edit your profile' : 'Create your profile'}</h2>
-        <p className="mt-2 max-w-sm text-sm text-muted">No account needed. Your name and photo stay on this PC, and they are included when you export your data.</p>
+        <p className="mt-2 max-w-sm text-sm text-muted">No account needed. Your name and photo stay on this PC, are included when you export your data, and go to your Orus account if you sign in.</p>
       </div>
 
       <div className="flex flex-col items-center gap-2">
@@ -128,11 +129,13 @@ function ProfileOverview({ onEdit }: { onEdit: () => void }) {
         <Avatar profile={profile} className="h-20 w-20" textClass="text-3xl" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-display text-3xl font-semibold">{profile?.name}</h2>
-          <p className="text-sm text-muted">Your stats on this PC</p>
+          <p className="text-sm text-muted">{isWeb() ? 'Your stats on all your PCs' : 'Your stats on this PC'}</p>
         </div>
-        <button type="button" onClick={onEdit} className="rounded-md bg-raised px-4 py-2 text-sm hover:bg-line">
-          Edit profile
-        </button>
+        {!isWeb() && (
+          <button type="button" onClick={onEdit} className="rounded-md bg-raised px-4 py-2 text-sm hover:bg-line">
+            Edit profile
+          </button>
+        )}
       </div>
 
       <section className="flex flex-col gap-3">
