@@ -66,10 +66,10 @@ APP_INFO = """"appinfo"
 """
 
 
-def access_line(client: str, when: datetime, size: int, cache: str = "MISS") -> str:
+def access_line(client: str, when: datetime, size: int, cache: str = "MISS", chunk: str = "a", depot: int = 570) -> str:
     stamp = when.astimezone(UTC).strftime("%d/%b/%Y:%H:%M:%S +0000")
     return (
-        f'[steam] {client} / - - - [{stamp}] "GET /depot/570/chunk/a HTTP/1.1" 200 {size} "-" '
+        f'[steam] {client} / - - - [{stamp}] "GET /depot/{depot}/chunk/{chunk} HTTP/1.1" 200 {size} "-" '
         f'"Valve/Steam HTTP Client 1.0" "{cache}" "lancache.steamcontent.com" "-"\n'
     )
 
@@ -369,6 +369,56 @@ def test_progress(project) -> None:
     assert body["speed"]["now_bytes_per_second"] > 0
     assert body["speed"]["average_bytes_per_second"] == pytest.approx(1024**2, rel=0.1)
     assert body["speed"]["eta_seconds"] > 0
+
+
+def test_progress_of_a_resumed_game_counts_the_cache_and_only_the_internet_as_speed(project) -> None:
+    """A resumed run walks again from the first chunk: the cache serves those (HIT) at the disk's speed. Progress is
+    what the cache holds of the game's depots, each chunk once; the speed only what comes from the internet."""
+    root = root_of(project)
+    logged_in(project, [570])
+    app_info(project, 570, "Dota 2")
+    now = datetime.now(UTC).replace(microsecond=0)
+    earlier = now - timedelta(hours=2)
+    started = now - timedelta(seconds=100)
+    log = root / "prefill-logs" / f"{started:%Y-%m-%d_%H%M%S}_download.log"
+    clock = started.strftime("%I:%M:%S %p").lstrip("0")
+    log.write_text(
+        f"[{clock}] Starting Dota 2\n[{clock}] Downloading 1.00 GiB from 900 chunks\n"
+        f"[{clock}] Depot 571 will download from CDN \nfastly.cdn.steampipe.steamcontent.com\n"
+        f"[{clock}] Depot 572 will download from CDN steampipe.akamaized.net\n"
+        "Downloading..: 1%\nDownloading..: 2%\n"
+    )
+    (root / "prefill-status.json").write_text(
+        json.dumps({"mode": "download", "app_ids": [570], "started_at": "x", "finished_at": None, "log_file": str(log)})
+    )
+    mib = 1024**2
+    # An earlier run fetched 300 MiB (chunk "c0" twice, the second time cut short)
+    lines = [access_line("172.25.0.1", earlier, 100 * mib, chunk=f"c{i}", depot=571) for i in range(3)]
+    lines += [access_line("172.25.0.1", earlier, 10 * mib, chunk="c0", depot=571)]
+    # This run: those again from the cache, fast, and 2 new 1 MiB chunks from the internet in the last 10 seconds
+    lines += [access_line("172.25.0.1", now - timedelta(seconds=5), 100 * mib, "HIT", f"c{i}", 571) for i in range(3)]
+    lines += [access_line("172.25.0.1", now - timedelta(seconds=s), mib, chunk=f"e{s}", depot=572) for s in (3, 4)]
+    # Another game's depot does not count
+    lines += [access_line("172.25.0.1", earlier, 500 * mib, chunk="ff", depot=999)]
+    (root / "logs" / "access.log").write_text("".join(lines))
+
+    body = make(project, FakeRun(RUNNING)).status()["prefill"]["progress"]
+
+    assert body["current"]["downloaded_bytes"] == 302 * mib
+    assert body["speed"]["now_bytes_per_second"] == round(2 * mib / 10)
+    assert body["speed"]["from_cache_bytes_per_second"] == round(300 * mib / 10)
+    assert body["speed"]["average_bytes_per_second"] == pytest.approx(2 * mib / 100, rel=0.1)
+
+
+def test_parse_run_reads_depots_and_the_prefills_percent() -> None:
+    run = steam.parse_run(
+        "[2:35:21 PM] Starting Call of Duty®\n[2:35:22 PM] Downloading 146.89 GiB from 157559 chunks\n"
+        "[2:35:23 PM] Depot 1938092 will download from CDN \nfastly.cdn.steampipe.steamcontent.com\n"
+        "[2:35:24 PM] Depot 3180215 will download from CDN steampipe.akamaized.net\nDownloading..: 9%\n",
+        datetime(2026, 12, 4, 14, 35, tzinfo=UTC),
+    )
+    assert run["apps"][0]["depots"] == [1938092, 3180215]
+    assert run["apps"][0]["percent"] == 9
 
 
 def test_progress_of_a_scan(project) -> None:

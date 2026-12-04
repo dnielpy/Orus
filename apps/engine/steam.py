@@ -2,7 +2,9 @@
 
 - The cache's size (du) against CACHE_DISK_SIZE, and the disk's free space.
 - Lancache's access.log, read as it grows: what the PCs got from the cache (HIT) or from the internet, and what the
-  prefill downloads through the cache, second by second, for its progress and speed. The prefill runs on the server
+  prefill downloads through the cache, second by second. A game's progress is the chunks of its depots the cache
+  holds (each counted once, whichever run fetched it); the speed is only what came from the internet (MISS), since
+  a resumed run gets back what earlier runs left at the disk's speed. The prefill runs on the server
   itself, so its requests come from Docker's gateway (172.16.0.0/12) or localhost; the PCs come from the LAN.
 - The prefill's logs (prefill-logs/<UTC start>_<mode>.log, written by scripts/prefill.sh): which game it is on, each
   game's size ("Downloading 35.77 GiB from 85046 chunks"), when it finished, and the history of runs.
@@ -41,7 +43,7 @@ CACHE_SIZE_SECONDS = 5 * 60
 DU_TIMEOUT = 15 * 60
 MAX_LOG_LINES = 2000
 HISTORY_RUNS = 30
-# The speed right now is what came in over the last seconds
+# The speed right now is what came in from the internet over the last seconds
 SPEED_WINDOW_SECONDS = 10
 # Kept second by second for the progress of a run, that long at most
 PREFILL_SECONDS_KEPT = 2 * 86400
@@ -78,9 +80,11 @@ SIZE_UNITS = {
 # HTTP Client 1.0" "HIT" "lancache.steamcontent.com" "-"
 ACCESS_LINE = re.compile(
     r"^\[(?P<service>[^\]]*)\] (?P<client>\S+) .*?\[(?P<time>\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\] "
-    r"\"[^\"]*\" (?P<status>\d{3}) (?P<bytes>\d+) \"[^\"]*\" \"[^\"]*\" \"(?P<cache>[^\"]*)\""
+    r"\"(?P<request>[^\"]*)\" (?P<status>\d{3}) (?P<bytes>\d+) \"[^\"]*\" \"[^\"]*\" \"(?P<cache>[^\"]*)\""
 )
 ACCESS_TIME = "%d/%b/%Y:%H:%M:%S %z"
+# A chunk of a depot: "GET /depot/2278284/chunk/2aeae2566c3fe89e16b81ed4792483af1ff010ee HTTP/1.1"
+CHUNK_REQUEST = re.compile(r"^GET /depot/(?P<depot>\d+)/chunk/(?P<chunk>[0-9a-fA-F]+)")
 PREFILL_NETWORKS = (ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("127.0.0.0/8"))
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
@@ -92,6 +96,10 @@ WRAP_MIN = 60
 STARTING = re.compile(r"^Starting (?P<name>.+?)(?P<none>\s+No depots to download\..*)?$")
 DOWNLOADING = re.compile(r"^Downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?i?B) from (?P<chunks>\d+) chunks")
 FINISHED = re.compile(r"^Finished downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?i?B) in ")
+# Which depots a game downloads: "Depot 1938092 will download from CDN fastly.cdn.steampipe.steamcontent.com"
+DEPOT = re.compile(r"^Depot (?P<depot>\d+) will download")
+# The prefill's own progress through a game, a line without time: "Downloading..: 9%"
+PERCENT = re.compile(r"^Downloading\.*:\s*(?P<percent>\d{1,3})%")
 FAILED = re.compile(r"^Unexpected download error : (?P<error>.*?)(?:\s+Skipping app\.\.\.)?$")
 # Chunks that still failed after the prefill's own retries: the game did not finish (the run may still end with 0)
 CHUNKS_FAILED = re.compile(r"^Download failed!\s*(?P<error>.*)$")
@@ -172,7 +180,13 @@ def log_entries(text: str) -> Iterator[tuple[tuple[int, int, int] | None, str]]:
             hour = int(match["h"]) % 12 + (12 if match["ampm"] == "PM" else 0)
             entries.append([(hour, int(match["m"]), int(match["s"])), match["text"]])
             may_wrap = len(line) >= WRAP_MIN
-        elif may_wrap and line.strip() and not line[0].isspace() and not line.startswith(("─", "━")):
+        elif (
+            may_wrap
+            and line.strip()
+            and not line[0].isspace()
+            and not line.startswith(("─", "━"))
+            and not PERCENT.match(line)
+        ):
             entries[-1][1] += line
             may_wrap = len(line) >= WRAP_MIN
         else:
@@ -226,8 +240,16 @@ def parse_run(text: str, started: datetime) -> dict[str, Any]:
                 "chunks": None,
                 "result": "no_depots" if match["none"] else "running",
                 "error": None,
+                "depots": [],
+                "percent": None,
             }
             apps.append(current)
+        elif current and (match := DEPOT.match(line)):
+            depot = int(match["depot"])
+            if depot not in current["depots"]:
+                current["depots"].append(depot)
+        elif current and (match := PERCENT.match(line)):
+            current["percent"] = int(match["percent"])
         elif current and (match := DOWNLOADING.match(line)):
             current["bytes"] = prefill_size(match["size"], match["unit"])
             current["chunks"] = int(match["chunks"])
@@ -289,8 +311,11 @@ class AccessLog:
         self.loaded = False
         # Minute (epoch // 60) -> [hits, misses, hit_bytes, miss_bytes, prefill_bytes]
         self.minutes: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
-        # Second -> bytes the prefill downloaded
+        # Second -> bytes the prefill downloaded (from the cache or the internet), and those from the internet
         self.prefill_seconds: dict[int, int] = defaultdict(int)
+        self.prefill_miss_seconds: dict[int, int] = defaultdict(int)
+        # Depot -> chunk -> its size: what the cache holds of each depot the prefill went through
+        self.chunks: dict[int, dict[bytes, int]] = defaultdict(dict)
 
     def add(self, line: str) -> None:
         match = ACCESS_LINE.match(line)
@@ -305,6 +330,17 @@ class AccessLog:
         if is_prefill_client(match["client"]):
             bucket[4] += size
             self.prefill_seconds[when] += size
+            if match["cache"] != "HIT":
+                self.prefill_miss_seconds[when] += size
+            chunk = CHUNK_REQUEST.match(match["request"])
+            if chunk and match["status"] == "200":
+                try:
+                    key = bytes.fromhex(chunk["chunk"])
+                except ValueError:
+                    key = chunk["chunk"].encode()
+                held = self.chunks[int(chunk["depot"])]
+                # A transfer cut short may be logged smaller: the chunk is as big as its largest answer
+                held[key] = max(held.get(key, 0), size)
         elif match["cache"] == "HIT":
             bucket[0] += 1
             bucket[2] += size
@@ -350,17 +386,33 @@ class AccessLog:
         for minute in [m for m in self.minutes if m < oldest_minute]:
             del self.minutes[minute]
         oldest_second = int(now - PREFILL_SECONDS_KEPT)
-        if self.prefill_seconds and min(self.prefill_seconds) < oldest_second:
-            for second in [s for s in self.prefill_seconds if s < oldest_second]:
-                del self.prefill_seconds[second]
+        for seconds in (self.prefill_seconds, self.prefill_miss_seconds):
+            if seconds and min(seconds) < oldest_second:
+                for second in [s for s in seconds if s < oldest_second]:
+                    del seconds[second]
 
     def prefill_bytes(self, since: float, until: float | None = None) -> int:
+        """What the prefill got, from the cache or the internet."""
         with self.lock:
             return sum(
                 size
                 for second, size in self.prefill_seconds.items()
                 if second >= since and (until is None or second < until)
             )
+
+    def prefill_internet_bytes(self, since: float, until: float | None = None) -> int:
+        """What the prefill got from the internet (the cache's misses): the house's bandwidth."""
+        with self.lock:
+            return sum(
+                size
+                for second, size in self.prefill_miss_seconds.items()
+                if second >= since and (until is None or second < until)
+            )
+
+    def cached_bytes(self, depots: list[int]) -> int:
+        """What the cache holds of these depots: each chunk the prefill got, once."""
+        with self.lock:
+            return sum(sum(self.chunks[depot].values()) for depot in depots if depot in self.chunks)
 
     def totals(self, now: float) -> dict[str, dict[str, int]]:
         windows = {"last_24h": now - 86400, "last_7d": now - STATS_DAYS * 86400}
@@ -632,9 +684,12 @@ class Steam:
     ) -> dict[str, Any] | None:
         """The running run: the game it is on with its share downloaded, the ones after it, and the speed.
 
-        Each game's size is the prefill's own ("Downloading 35.77 GiB from 85046 chunks"); what it has downloaded of it
-        is what Lancache logged for the prefill's requests since the game started. The speed is those bytes over the
-        last 10 seconds, and on average since the game started."""
+        Each game's size is the prefill's own ("Downloading 35.77 GiB from 85046 chunks"). What it has of it is what the
+        cache holds of the game's depots, each chunk once whichever run fetched it, and at least as far as the prefill
+        says it went ("Downloading..: 9%"): a resumed run walks again from the first chunk, which the cache serves at
+        once, so neither a run's own bytes nor what an earlier one reached tell it. The speed is what came from the
+        internet (the cache's misses) over the last 10 seconds, and on average since the game started: the chunks the
+        cache serves back come from the disk, not over the house's connection."""
         carried = carried or {}
         log_name = Path(str(last.get("log_file", ""))).name
         path = root / "prefill-logs" / log_name
@@ -679,13 +734,17 @@ class Steam:
         if mode == "scan" or not current or not current["started_at"]:
             return body
         since = current["started_at"].timestamp()
-        # A resumed game starts again from its first chunk, which the cache serves at once: it shows at least what the
-        # earlier attempts had reached, so it does not go back to 0
-        downloaded = max(access.prefill_bytes(since), int(carried.get(current["name"], 0)))
         total = current["bytes"]
+        if current["depots"]:
+            downloaded = access.cached_bytes(current["depots"])
+            if total and current["percent"] is not None:
+                downloaded = max(downloaded, round(total * current["percent"] / 100))
+        else:
+            # A log without its depots (an older prefill): this run's bytes, and what the earlier attempts reached
+            downloaded = max(access.prefill_bytes(since), int(carried.get(current["name"], 0)))
         elapsed = max(1.0, now - since)
-        now_bps = access.prefill_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
-        average_bps = downloaded / elapsed
+        now_bps = access.prefill_internet_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
+        average_bps = access.prefill_internet_bytes(since) / elapsed
         remaining = max(0, total - downloaded) if total else None
         rate = now_bps or average_bps
         body["current"] = {
@@ -697,9 +756,14 @@ class Steam:
             "percent": round(min(100.0, downloaded / total * 100), 1) if total else None,
             "chunks": current["chunks"],
         }
+        cache_bps = (
+            access.prefill_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
+        ) - now_bps
         body["speed"] = {
             "now_bytes_per_second": round(now_bps),
             "average_bytes_per_second": round(average_bps),
+            # What the cache serves back to the prefill, from the disk: not the internet's
+            "from_cache_bytes_per_second": round(max(0.0, cache_bps)),
             "eta_seconds": round(remaining / rate) if remaining is not None and rate > 0 else None,
         }
         return body
