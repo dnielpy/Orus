@@ -746,7 +746,8 @@ class Steam:
         now_bps = access.prefill_internet_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
         average_bps = access.prefill_internet_bytes(since) / elapsed
         remaining = max(0, total - downloaded) if total else None
-        rate = now_bps or average_bps
+        # The average since the game started: the last seconds jump with each chunk
+        rate = average_bps or now_bps
         body["current"] = {
             "name": current["name"],
             "app_id": next((i for i, n in names_by_id.items() if n == current["name"]), None),
