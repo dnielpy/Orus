@@ -464,7 +464,7 @@ export class Repository {
   }
 
   /** Inserts a game from a backup exactly as it was saved. Returns the new id. */
-  insertBackupGame(game: BackupGame): number {
+  insertBackupGame(game: Omit<BackupGame, 'id'>): number {
     const result = this.db
       .prepare(
         `INSERT INTO games (install_path, folder_name, title, search_title, launch, sources, category, platform, engine, confidence,

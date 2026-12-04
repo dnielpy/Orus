@@ -1,6 +1,7 @@
 /** Where a detected game came from. A game can have several sources. */
 /** minecraft: the Minecraft entry, started through SKlauncher or the official launcher. */
-export type DetectionSource = 'folder' | 'registry' | 'shortcut' | 'steam' | 'epic' | 'manual' | 'minecraft'
+/** cloud: a game of the Orus account that is not on this PC (yet). */
+export type DetectionSource = 'folder' | 'registry' | 'shortcut' | 'steam' | 'epic' | 'manual' | 'minecraft' | 'cloud'
 
 /** Game engine inferred from files on disk. */
 export type GameEngine = 'unity' | 'unreal' | 'gamemaker' | 'godot' | 'rpgmaker' | 'unknown'

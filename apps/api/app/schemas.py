@@ -60,6 +60,8 @@ class SyncIn(Camel):
     # The launcher's Game objects, as they are
     games: list[dict[str, Any]]
     sessions: list[SessionIn] = []
+    # Games the user removed on that PC: they leave the account, on every PC.
+    removed: list[dict[str, Any]] = []
 
 
 class MediaInventory(Camel):
@@ -72,6 +74,8 @@ class SyncOut(Camel):
     synced_at: datetime
     last_session_id: int
     media: MediaInventory
+    # The account's whole library, each game once: the launcher adds what it does not have.
+    library: list[dict[str, Any]] = []
 
 
 class SessionOut(Camel):

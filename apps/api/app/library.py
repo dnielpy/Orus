@@ -44,6 +44,27 @@ def group_key(game: dict[str, Any]) -> str:
     return f"title:{platform}:{normalize_title(str(game.get('title') or ''))}"
 
 
+def identity_keys(game: dict[str, Any]) -> set[str]:
+    """Every name a game goes by: its Steam app id, its catalog match and its titles.
+
+    Two copies that share any of them are the same game, so a copy uploaded before its
+    catalog match (only its title known) joins the copy that already has the match.
+    """
+    keys = {group_key(game)}
+    app_id = steam_app_id(game)
+    if app_id is not None:
+        keys.add(f"steam:{app_id}")
+    metadata = game.get("metadata") or {}
+    if metadata.get("source") and metadata.get("externalId"):
+        keys.add(f"{metadata['source']}:{metadata['externalId']}")
+    platform = game.get("platform") or "pc"
+    for title in (game.get("title"), metadata.get("name")):
+        name = normalize_title(str(title or ""))
+        if name:
+            keys.add(f"title:{platform}:{name}")
+    return {key for key in keys if not key.endswith(":")}
+
+
 def safe_file(name: str) -> str | None:
     """A bare file name, or None for anything that could leave its folder."""
     base = PureWindowsPath(PurePath(name).name).name
@@ -79,14 +100,34 @@ def _rank(game: Game) -> tuple:
     )
 
 
-async def load_groups(session: AsyncSession, user_id: int) -> list[Group]:
-    games = (await session.scalars(select(Game).where(Game.user_id == user_id))).all()
-    by_key: dict[str, list[Game]] = {}
-    for game in games:
-        by_key.setdefault(game.group_key, []).append(game)
-    groups = [Group(shown=max(members, key=_rank), members=members) for members in by_key.values()]
+def group_games(games: list[Game]) -> list[Group]:
+    """Copies that share any identity key are one game, even through a chain of copies."""
+    parent = list(range(len(games)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    owner: dict[str, int] = {}
+    for index, game in enumerate(games):
+        for key in identity_keys({**game.data, "title": game.title}):
+            if key in owner:
+                parent[find(index)] = find(owner[key])
+            else:
+                owner[key] = index
+    by_root: dict[int, list[Game]] = {}
+    for index, game in enumerate(games):
+        by_root.setdefault(find(index), []).append(game)
+    groups = [Group(shown=max(members, key=_rank), members=members) for members in by_root.values()]
     groups.sort(key=lambda group: group.shown.id)
     return groups
+
+
+async def load_groups(session: AsyncSession, user_id: int) -> list[Group]:
+    games = (await session.scalars(select(Game).where(Game.user_id == user_id))).all()
+    return group_games(list(games))
 
 
 def merge(group: Group, devices: dict[str, Device]) -> dict[str, Any]:
@@ -107,6 +148,10 @@ def merge(group: Group, devices: dict[str, Device]) -> dict[str, Any]:
         media_key(icon.device_id, PureWindowsPath(icon.data["iconPath"]).name) if icon else None
     )
     game["steamAppId"] = shown.steam_app_id
+    # Every name the game goes by on any PC, so a launcher can tell it already has it.
+    game["keys"] = sorted(
+        set().union(*(identity_keys({**m.data, "title": m.title}) for m in members))
+    )
     game["devices"] = [
         {
             "id": m.device_id,
