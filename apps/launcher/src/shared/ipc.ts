@@ -262,6 +262,9 @@ export interface LauncherApi {
     enqueue(kind: 'games' | 'updates', appId: number, front?: boolean): Promise<unknown>
     remove(itemId: string): Promise<unknown>
     front(itemId: string): Promise<unknown>
+    /** Pauses a job: it stays in the queue until resumed. Pausing the running one stops it there. */
+    pause(itemId: string): Promise<unknown>
+    resume(itemId: string): Promise<unknown>
     cancelCurrent(): Promise<unknown>
     settings(patch: { autoUpdate?: boolean; intervalMinutes?: number }): Promise<unknown>
     login: {

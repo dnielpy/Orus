@@ -58,96 +58,144 @@ function ProgressBar({ percent }: { percent: number | null }) {
   )
 }
 
-/** What the server is downloading right now, with speed and time left. */
-function NowCard({ status }: { status: SteamStatus }) {
-  const { busy, run } = useAction()
-  const current = status.current
-  const progress = current?.progress
-  const live = progress?.current
-  const percent = live?.percent ?? null
+const KIND_LABELS: Record<string, string> = { update: 'Update', game: 'Download' }
 
-  if (!current) {
-    const waiting = status.worker === 'waiting_for_internet'
-    const blocked = status.worker === 'blocked'
-    return (
-      <section className="flex items-center gap-5 rounded-lg bg-surface px-6 py-5">
-        <span className={`h-3 w-3 shrink-0 rounded-full ${waiting || blocked ? 'bg-warn' : 'bg-[#35c46a]'}`} aria-hidden />
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold">{waiting ? 'Waiting for the internet to come back' : blocked ? 'Downloads are paused' : 'Nothing downloading'}</p>
-          <p className="text-sm text-muted">
-            {blocked && typeof status.blocked === 'object' && status.blocked?.message
-              ? status.blocked.message
-              : status.settings.auto_update && status.next_check_at
-                ? `Next update check ${formatDateTime(status.next_check_at)}`
-                : 'Automatic updates are off'}
-          </p>
-        </div>
-      </section>
-    )
-  }
+function itemStatus(item: SteamQueueItem): { text: string; tone: string } {
+  if (item.paused || item.status === 'paused') return { text: 'Paused', tone: 'bg-warn/20 text-warn' }
+  if (item.status === 'paused_for_update') return { text: 'Paused for an update', tone: 'bg-warn/20 text-warn' }
+  if (item.status === 'retrying') return { text: item.retry_at ? `Retrying ${formatDateTime(item.retry_at)}` : 'Retrying', tone: 'bg-danger/20 text-danger' }
+  return { text: 'Waiting', tone: 'bg-raised text-muted' }
+}
 
+function RowButton({ label, onClick, disabled, danger = false, primary = false }: { label: string; onClick: () => void; disabled: boolean; danger?: boolean; primary?: boolean }) {
   return (
-    <section className="relative overflow-hidden rounded-lg bg-surface">
-      <Art src={current.art?.hero} fallback={current.art?.header} className="absolute inset-0 h-full w-full opacity-25" />
-      <div className="absolute inset-0 bg-gradient-to-r from-surface via-surface/85 to-surface/40" />
-      <div className="relative flex items-center gap-6 px-6 py-6">
-        <Art src={current.art?.cover} fallback={current.art?.header} className="hidden h-36 w-24 shrink-0 rounded-md shadow-lg sm:block" />
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <div className="flex items-baseline justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-wider text-accent-bright">{current.kind === 'update' ? 'Updating' : current.kind === 'scan' ? 'Checking for updates' : 'Downloading to the server'}</p>
-              <h2 className="truncate font-display text-2xl font-semibold">{live?.name ?? current.name}</h2>
-            </div>
-            <span className="shrink-0 font-display text-3xl font-semibold tabular-nums">{percent !== null ? `${Math.floor(percent)}%` : ''}</span>
-          </div>
-          <ProgressBar percent={percent} />
-          <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted">
-            {live && (
-              <span>
-                {formatBytes(live.downloaded_bytes)} of {live.total_bytes ? formatBytes(live.total_bytes) : '…'}
-              </span>
-            )}
-            {progress?.speed && <span>{formatSpeed(progress.speed.now_bytes_per_second || progress.speed.average_bytes_per_second)}</span>}
-            {progress?.speed?.eta_seconds != null && <span>{formatDuration(progress.speed.eta_seconds)} left</span>}
-            {!live && <span>{progress?.phase === 'scanning' ? 'Looking at the library…' : 'Getting ready…'}</span>}
-          </div>
-        </div>
-        <button type="button" disabled={busy !== null} onClick={() => void run('cancel', () => window.api.steam.cancelCurrent())} className="shrink-0 self-start rounded-md bg-raised px-4 py-2 text-sm hover:bg-line disabled:opacity-50">
-          {busy ? 'Stopping' : 'Stop'}
-        </button>
-      </div>
-    </section>
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={`rounded-md px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${primary ? 'bg-accent text-white enabled:hover:bg-accent-bright enabled:hover:text-black' : danger ? 'bg-raised text-muted enabled:hover:text-danger' : 'bg-raised text-ink enabled:hover:bg-line'}`}
+    >
+      {label}
+    </button>
   )
 }
 
-function QueueList({ title, items, empty }: { title: string; items: SteamQueueItem[]; empty: string }) {
+/** The job running, with its progress, speed and time left. */
+function CurrentRow({ status, size }: { status: SteamStatus; size: number | null }) {
   const { busy, run } = useAction()
+  const current = status.current!
+  const progress = current.progress
+  const live = progress?.current
+  const percent = live?.percent ?? null
+  const stopping = Boolean((current as { stopping?: string | null }).stopping)
+
   return (
-    <section className="flex flex-col gap-3 rounded-lg bg-surface px-5 py-4">
-      <h3 className="flex items-baseline justify-between font-semibold">
-        {title}
-        <span className="text-xs font-normal text-muted">{items.length > 0 ? `${items.length} waiting` : ''}</span>
-      </h3>
-      {items.length === 0 ? (
-        <p className="text-sm text-muted">{empty}</p>
-      ) : (
-        <ol className="flex flex-col gap-2">
-          {items.map((item, index) => (
-            <li key={item.id} className="flex items-center gap-3 rounded-md bg-canvas px-2 py-2">
-              <Art src={item.art?.header} className="h-9 w-[76px] shrink-0 rounded-sm" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm">{item.name}</span>
-                {item.bytes ? <span className="block text-xs text-muted">{formatBytes(item.bytes)}</span> : null}
+    <li className="relative overflow-hidden rounded-lg bg-canvas">
+      <Art src={current.art?.hero} fallback={current.art?.header} className="absolute inset-0 h-full w-full opacity-20" />
+      <div className="absolute inset-0 bg-gradient-to-r from-canvas via-canvas/85 to-canvas/40" />
+      <div className="relative flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-5">
+        <Art src={current.art?.cover} fallback={current.art?.header} className="hidden h-28 w-[75px] shrink-0 rounded-md shadow-lg sm:block" />
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent-bright">{stopping ? 'Pausing…' : current.kind === 'update' ? 'Updating now' : 'Downloading now'}</p>
+              <h3 className="truncate font-display text-xl font-semibold sm:text-2xl">{live?.name ?? current.name}</h3>
+            </div>
+            <span className="shrink-0 font-display text-2xl font-semibold tabular-nums sm:text-3xl">{percent !== null ? `${Math.floor(percent)}%` : ''}</span>
+          </div>
+          <ProgressBar percent={percent} />
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted">
+            {live ? (
+              <span>
+                {formatBytes(live.downloaded_bytes)} of {live.total_bytes ? formatBytes(live.total_bytes) : size ? formatBytes(size) : '…'}
               </span>
-              {index > 0 && (
-                <button type="button" disabled={busy !== null} onClick={() => void run(`front-${item.id}`, () => window.api.steam.front(item.id))} className="rounded-md px-2 py-1 text-xs text-muted hover:bg-raised hover:text-ink" title="Do it next">
-                  Next
-                </button>
-              )}
-              <button type="button" disabled={busy !== null} onClick={() => void run(`remove-${item.id}`, () => window.api.steam.remove(item.id))} className="rounded-md px-2 py-1 text-xs text-muted hover:bg-raised hover:text-danger" title="Take it out of the queue">
-                Remove
-              </button>
-            </li>
+            ) : (
+              <span>Getting ready…</span>
+            )}
+            {progress?.speed && <span>{formatSpeed(progress.speed.now_bytes_per_second || progress.speed.average_bytes_per_second)}</span>}
+            {progress?.speed?.eta_seconds != null && <span>{formatDuration(progress.speed.eta_seconds)} left</span>}
+          </div>
+        </div>
+        <div className="flex shrink-0 gap-2 sm:flex-col">
+          <RowButton label={busy === 'pause' ? 'Pausing' : 'Pause'} disabled={busy !== null || stopping} onClick={() => void run('pause', () => window.api.steam.pause(current.id))} />
+          <RowButton label="Remove" danger disabled={busy !== null || stopping} onClick={() => void run('remove', () => window.api.steam.remove(current.id))} />
+        </div>
+      </div>
+    </li>
+  )
+}
+
+function QueueRow({ item, canMoveUp, size }: { item: SteamQueueItem; canMoveUp: boolean; size: number | null }) {
+  const { busy, run } = useAction()
+  const paused = item.paused || item.status === 'paused'
+  const state = itemStatus(item)
+  return (
+    <li className="flex flex-wrap items-center gap-3 rounded-lg bg-canvas p-2.5 sm:flex-nowrap">
+      <Art src={item.art?.header} className="h-10 w-[86px] shrink-0 rounded-sm" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold">{item.name}</span>
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+          <span>{KIND_LABELS[item.kind] ?? item.kind}</span>
+          {size ? <span>· {formatBytes(size)}</span> : null}
+          <span className={`rounded-sm px-1.5 py-0.5 font-semibold ${state.tone}`}>{state.text}</span>
+        </span>
+      </span>
+      <span className="flex w-full justify-end gap-2 sm:w-auto">
+        {paused ? (
+          <RowButton label="Resume" primary disabled={busy !== null} onClick={() => void run('resume', () => window.api.steam.resume(item.id))} />
+        ) : (
+          <RowButton label="Pause" disabled={busy !== null} onClick={() => void run('pause', () => window.api.steam.pause(item.id))} />
+        )}
+        {canMoveUp && !paused && <RowButton label="Next" disabled={busy !== null} onClick={() => void run('front', () => window.api.steam.front(item.id))} />}
+        <RowButton label="Remove" danger disabled={busy !== null} onClick={() => void run('remove', () => window.api.steam.remove(item.id))} />
+      </span>
+    </li>
+  )
+}
+
+/**
+ * The one queue: what downloads now, then everything waiting in the order it will run. Updates always go
+ * first and pause a game download; one job at a time. Paused or stopped jobs stay until resumed or removed.
+ */
+function Queue({ status }: { status: SteamStatus }) {
+  const { steamLibrary } = useLauncher()
+  const items = status.queue ?? [...status.updates, ...status.games]
+  const sizes = useMemo(() => new Map((steamLibrary?.apps ?? []).map((app) => [app.app_id, app.bytes])), [steamLibrary])
+  const current = status.current && status.current.kind !== 'scan' ? status.current : null
+  const count = items.length + (current ? 1 : 0)
+  const waiting = status.worker === 'waiting_for_internet'
+  const blocked = status.worker === 'blocked'
+  const allPaused = !current && items.length > 0 && items.every((item) => item.paused || item.status === 'paused')
+
+  const line = blocked
+    ? typeof status.blocked === 'object' && status.blocked?.message
+      ? status.blocked.message
+      : 'The Steam login on the server stopped working. Link Steam again.'
+    : waiting
+      ? 'Waiting for the internet to come back'
+      : status.current?.kind === 'scan'
+        ? 'Checking the library for updates…'
+        : allPaused
+          ? 'Everything in the queue is paused'
+          : !current && items.length === 0
+            ? status.settings.auto_update && status.next_check_at
+              ? `Nothing to download. Next update check ${formatDateTime(status.next_check_at)}`
+              : 'Nothing to download'
+            : 'One at a time. Updates go first and pause a download.'
+
+  return (
+    <section className="flex flex-col gap-4 rounded-lg bg-surface p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-display text-xl font-semibold">
+          Queue {count > 0 && <span className="ml-1 text-base font-normal text-muted">{count}</span>}
+        </h2>
+        <p className={`text-sm ${waiting || blocked ? 'text-warn' : 'text-muted'}`}>{line}</p>
+      </div>
+      {count > 0 && (
+        <ol className="flex flex-col gap-2">
+          {current && <CurrentRow status={status} size={sizes.get(current.app_id) ?? null} />}
+          {items.map((item, index) => (
+            <QueueRow key={item.id} item={item} canMoveUp={index > 0} size={sizes.get(item.app_id) ?? null} />
           ))}
         </ol>
       )}
@@ -220,8 +268,8 @@ function AddGames({ onClose }: { onClose: () => void }) {
   }, [onClose])
 
   return (
-    <div data-gamepad-scope="45" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Add a game" onClick={(event) => event.stopPropagation()} className="relative flex max-h-[85vh] w-full max-w-[640px] flex-col gap-4 rounded-xl bg-surface px-7 py-7 shadow-[0_30px_120px_rgba(0,0,0,0.6)]">
+    <div data-gamepad-scope="45" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Add a game" onClick={(event) => event.stopPropagation()} className="relative flex max-h-[85vh] w-full max-w-[640px] flex-col gap-4 rounded-xl bg-surface px-5 py-6 sm:px-7 sm:py-7 shadow-[0_30px_120px_rgba(0,0,0,0.6)]">
         <button type="button" onClick={onClose} data-gamepad-back aria-label="Close" className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg hover:bg-black/70">
           ✕
         </button>
@@ -286,7 +334,7 @@ function Library() {
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="font-display text-xl font-semibold">Games on the server</h2>
         <span className="text-sm text-muted">{steamLibrary ? `${added.length} ${added.length === 1 ? 'game' : 'games'}` : ''}</span>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" className="ml-auto w-56 rounded-md border border-line bg-canvas px-3 py-2 text-sm outline-none placeholder:text-muted/60 focus:border-accent-bright" />
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" className="w-full rounded-md sm:ml-auto sm:w-56 border border-line bg-canvas px-3 py-2 text-sm outline-none placeholder:text-muted/60 focus:border-accent-bright" />
         <button type="button" onClick={() => void loadSteam('library')} className="rounded-md bg-raised px-3 py-2 text-sm hover:bg-line" title="Reload the list">
           Refresh
         </button>
@@ -308,7 +356,7 @@ function Library() {
       ) : apps.length === 0 ? (
         <p className="text-sm text-muted">No games match.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-6">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-x-3 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 gap-y-6">
           {apps.map((app) => (
             <AppTile key={app.app_id} app={app} onPc={onPc.has(app.app_id)} />
           ))}
@@ -405,7 +453,7 @@ export function SteamView() {
         </section>
       )}
       {steamStatus && !steamStatus.logged_in && (
-        <section className="flex items-center justify-between gap-4 rounded-lg bg-surface px-6 py-5">
+        <section className="flex flex-col items-start justify-between gap-4 rounded-lg bg-surface px-5 py-5 sm:flex-row sm:items-center sm:px-6">
           <div>
             <p className="font-semibold">Link a Steam account</p>
             <p className="text-sm text-muted">The server needs to be signed in to Steam to download and update games.</p>
@@ -417,11 +465,7 @@ export function SteamView() {
       )}
       {steamStatus && (
         <>
-          <NowCard status={steamStatus} />
-          <div className="grid gap-5 lg:grid-cols-2">
-            <QueueList title="Updates" items={steamStatus.updates} empty="No updates waiting." />
-            <QueueList title="Downloads" items={steamStatus.games} empty="Nothing waiting. Pick games below to keep them on the server." />
-          </div>
+          <Queue status={steamStatus} />
         </>
       )}
       <Library />

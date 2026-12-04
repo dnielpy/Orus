@@ -404,7 +404,12 @@ export interface SteamQueueItem {
   app_id: number
   name: string
   kind: 'update' | 'game' | string
+  /** queued, paused, paused_for_update, retrying */
   status?: string
+  paused?: boolean
+  reason?: string | null
+  retry_at?: string | null
+  reached?: number
   bytes?: number | null
   added_at?: string
   art?: SteamArt | null
@@ -444,6 +449,8 @@ export interface SteamStatus {
   current: (SteamQueueItem & { progress: SteamProgress | null }) | null
   updates: SteamQueueItem[]
   games: SteamQueueItem[]
+  /** The one queue, in the order it runs: updates first, then games. Older engines leave it out. */
+  queue?: SteamQueueItem[]
   history: SteamHistoryItem[]
   settings: { auto_update: boolean; interval_minutes: number }
   last_check: { at: string | null; result: string | null; updates: unknown[]; error: string | null } | null

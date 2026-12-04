@@ -55,6 +55,8 @@ describe('isAllowedSteamRequest', () => {
     expect(isAllowedSteamRequest({ method: 'GET', path: 'status' })).toBe(true)
     expect(isAllowedSteamRequest({ method: 'POST', path: 'queue/games' })).toBe(true)
     expect(isAllowedSteamRequest({ method: 'DELETE', path: 'queue/items/abc123' })).toBe(true)
+    expect(isAllowedSteamRequest({ method: 'POST', path: 'queue/items/abc123/pause' })).toBe(true)
+    expect(isAllowedSteamRequest({ method: 'POST', path: 'queue/items/abc123/resume' })).toBe(true)
     expect(isAllowedSteamRequest({ method: 'DELETE', path: 'login' })).toBe(true)
     expect(isAllowedSteamRequest({ method: 'GET', path: '../admin' })).toBe(false)
     expect(isAllowedSteamRequest({ method: 'POST', path: 'status' })).toBe(false)
