@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IpcChannels, type LauncherApi } from '../shared/ipc'
+import { createSteamApi } from '../shared/steamApi'
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, payload: T) => listener(payload)
@@ -8,6 +9,7 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 }
 
 const api: LauncherApi = {
+  platform: 'desktop',
   library: {
     list: () => ipcRenderer.invoke(IpcChannels.libraryList),
     update: (id, patch) => ipcRenderer.invoke(IpcChannels.libraryUpdate, id, patch),
@@ -89,7 +91,25 @@ const api: LauncherApi = {
     get: () => ipcRenderer.invoke(IpcChannels.hardwareGet)
   },
   stats: {
-    daily: (days) => ipcRenderer.invoke(IpcChannels.statsDaily, days)
+    daily: (days) => ipcRenderer.invoke(IpcChannels.statsDaily, days),
+    game: (gameId) => ipcRenderer.invoke(IpcChannels.statsGame, gameId)
+  },
+  account: {
+    get: () => ipcRenderer.invoke(IpcChannels.accountGet),
+    setServer: (url) => ipcRenderer.invoke(IpcChannels.accountSetServer, url),
+    setup: () => ipcRenderer.invoke(IpcChannels.accountSetup),
+    login: (username, password) => ipcRenderer.invoke(IpcChannels.accountLogin, username, password),
+    register: (username, password) => ipcRenderer.invoke(IpcChannels.accountRegister, username, password),
+    logout: () => ipcRenderer.invoke(IpcChannels.accountLogout),
+    syncNow: () => ipcRenderer.invoke(IpcChannels.accountSyncNow),
+    devices: () => ipcRenderer.invoke(IpcChannels.accountDevices),
+    onChanged: (listener) => subscribe(IpcChannels.accountChanged, listener)
+  },
+  steam: createSteamApi((call) => ipcRenderer.invoke(IpcChannels.steamRequest, call)),
+  cache: {
+    status: () => ipcRenderer.invoke(IpcChannels.cacheStatus),
+    enable: () => ipcRenderer.invoke(IpcChannels.cacheEnable),
+    test: () => ipcRenderer.invoke(IpcChannels.cacheTest)
   },
   app: {
     state: () => ipcRenderer.invoke(IpcChannels.appState),

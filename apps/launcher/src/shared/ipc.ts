@@ -21,7 +21,15 @@ import type {
   ScanMode,
   SettingsState,
   SkinId,
-  UpdateStatus
+  UpdateStatus,
+  AccountDevice,
+  AccountState,
+  CacheEnableResult,
+  CacheStatus,
+  PlaySessionRecord,
+  SteamLibrary,
+  SteamLoginState,
+  SteamStatus
 } from './types'
 
 export const IpcChannels = {
@@ -88,12 +96,38 @@ export const IpcChannels = {
   updatesDownload: 'updates:download',
   updatesCancel: 'updates:cancel',
   updatesInstall: 'updates:install',
-  updatesStatus: 'updates:status'
+  updatesStatus: 'updates:status',
+  statsGame: 'stats:game',
+  accountGet: 'account:get',
+  accountSetServer: 'account:set-server',
+  accountSetup: 'account:setup',
+  accountLogin: 'account:login',
+  accountRegister: 'account:register',
+  accountLogout: 'account:logout',
+  accountSyncNow: 'account:sync-now',
+  accountChanged: 'account:changed',
+  accountDevices: 'account:devices',
+  steamRequest: 'steam:request',
+  cacheStatus: 'cache:status',
+  cacheEnable: 'cache:enable',
+  cacheTest: 'cache:test'
 } as const
+
+/** A call to the Steam cache's engine, through the Orus server. */
+export interface SteamRequest {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  path: string
+  body?: unknown
+}
+
+/** Where the window.api object comes from: the Windows launcher or the web app. */
+export type Platform = 'desktop' | 'web'
 
 export type Unsubscribe = () => void
 
 export interface LauncherApi {
+  /** desktop: the Windows launcher. web: the Orus web app, which only reads what the launchers synced. */
+  platform: Platform
   library: {
     list(): Promise<Game[]>
     update(id: number, patch: GamePatch): Promise<Game>
@@ -201,6 +235,51 @@ export interface LauncherApi {
   stats: {
     /** Play time per day for the last `days` days, today last. */
     daily(days: number): Promise<DayPlaytime[]>
+    /** Every play session of one game. */
+    game(gameId: number): Promise<PlaySessionRecord[]>
+  }
+  account: {
+    get(): Promise<AccountState>
+    /** Changes the Orus server. Signs out of the old one. */
+    setServer(url: string): Promise<AccountState>
+    /** Whether the server still takes a new account (only the first one is allowed). */
+    setup(): Promise<{ open: boolean }>
+    login(username: string, password: string): Promise<AccountState>
+    register(username: string, password: string): Promise<AccountState>
+    logout(): Promise<AccountState>
+    syncNow(): Promise<AccountState>
+    /** Every PC signed in to the account. */
+    devices(): Promise<AccountDevice[]>
+    onChanged(listener: (state: AccountState) => void): Unsubscribe
+  }
+  /** The Steam cache on the server: its downloads, queues and the Steam account it uses. */
+  steam: {
+    status(): Promise<SteamStatus>
+    library(): Promise<SteamLibrary>
+    /** Looks for updates now. */
+    check(): Promise<unknown>
+    /** kind games: download a game to the server; updates: bring it up to date. */
+    enqueue(kind: 'games' | 'updates', appId: number, front?: boolean): Promise<unknown>
+    remove(itemId: string): Promise<unknown>
+    front(itemId: string): Promise<unknown>
+    cancelCurrent(): Promise<unknown>
+    settings(patch: { autoUpdate?: boolean; intervalMinutes?: number }): Promise<unknown>
+    login: {
+      status(): Promise<SteamLoginState>
+      start(username: string, password: string): Promise<SteamLoginState>
+      code(code: string): Promise<SteamLoginState>
+      answer(text: string): Promise<SteamLoginState>
+      cancel(): Promise<SteamLoginState>
+      logout(): Promise<SteamLoginState>
+    }
+  }
+  /** This PC's use of the cache (the hosts file line). Only works in the Windows launcher. */
+  cache: {
+    status(): Promise<CacheStatus>
+    /** Adds the cache's line to the hosts file. Windows asks for administrator rights. */
+    enable(): Promise<CacheEnableResult>
+    /** Checks the name resolves to the cache and the cache answers. */
+    test(): Promise<CacheStatus>
   }
   app: {
     state(): Promise<AppState>

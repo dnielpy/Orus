@@ -4,7 +4,9 @@ import path from 'node:path'
 import { z } from 'zod'
 import { IpcChannels } from '@shared/ipc'
 import type { Game, GamePatch, ManualField } from '@shared/types'
+import type { AccountService } from './account/accountService'
 import type { BackupService } from './backup/backupService'
+import type { CacheService } from './cache/cacheService'
 import type { Repository } from './db/repository'
 import type { MetadataService } from './metadata/metadataService'
 import { fileSize, isDirectory, isSameOrInside } from './scanner/fsUtils'
@@ -34,6 +36,8 @@ export interface IpcServices {
   backup: BackupService
   emulation: EmulationService
   hardware: HardwareService
+  account: AccountService
+  cache: CacheService
   notifyLibraryChanged: () => void
 }
 
@@ -59,9 +63,19 @@ const platformSchema = z.enum(['switch'])
 const skinSchema = z.enum(['orus', 'cinema', 'mosaic'])
 const scanModeSchema = z.enum(['auto', 'manual'])
 const externalIdSchema = z.string().regex(/^\d{1,12}$/)
+const steamRequestSchema = z.object({
+  method: z.enum(['GET', 'POST', 'PUT', 'DELETE']),
+  path: z.string().max(200),
+  body: z.unknown().optional()
+})
 
 export function registerIpcHandlers(services: IpcServices): void {
-  const { repository, scanService, metadata, playtime, settings, updates, profile, backup, emulation, hardware, notifyLibraryChanged } = services
+  const { repository, scanService, metadata, playtime, settings, updates, profile, backup, emulation, hardware, account, cache, notifyLibraryChanged } = services
+  /** The profile and the look go to the server too. */
+  const profileChanged = <T>(value: T): T => {
+    account.requestSync(3_000)
+    return value
+  }
 
   const settingsState = () => ({
     hasRawgKey: settings.getRawgKey() !== null,
@@ -367,6 +381,22 @@ export function registerIpcHandlers(services: IpcServices): void {
 
   ipcMain.handle(IpcChannels.hardwareGet, () => hardware.get())
   ipcMain.handle(IpcChannels.statsDaily, (_event, rawDays: unknown) => dailyTotals(repository.listSessions(), z.number().int().min(1).max(366).parse(rawDays)))
+  ipcMain.handle(IpcChannels.statsGame, (_event, rawId: unknown) => repository.sessionsForGame(idSchema.parse(rawId)))
+
+  const usernameSchema = z.string().trim().min(1).max(64)
+  const passwordSchema = z.string().min(1).max(256)
+  ipcMain.handle(IpcChannels.accountGet, () => account.state())
+  ipcMain.handle(IpcChannels.accountSetServer, (_event, rawUrl: unknown) => account.setServer(z.string().max(300).parse(rawUrl)))
+  ipcMain.handle(IpcChannels.accountSetup, () => account.setup())
+  ipcMain.handle(IpcChannels.accountLogin, (_event, rawUser: unknown, rawPassword: unknown) => account.login(usernameSchema.parse(rawUser), passwordSchema.parse(rawPassword)))
+  ipcMain.handle(IpcChannels.accountRegister, (_event, rawUser: unknown, rawPassword: unknown) => account.register(usernameSchema.parse(rawUser), passwordSchema.parse(rawPassword)))
+  ipcMain.handle(IpcChannels.accountLogout, () => account.logout())
+  ipcMain.handle(IpcChannels.accountSyncNow, () => account.syncNow())
+  ipcMain.handle(IpcChannels.accountDevices, () => account.devices())
+  ipcMain.handle(IpcChannels.steamRequest, (_event, rawRequest: unknown) => account.steam(steamRequestSchema.parse(rawRequest)))
+  ipcMain.handle(IpcChannels.cacheStatus, () => cache.status())
+  ipcMain.handle(IpcChannels.cacheEnable, () => cache.enable())
+  ipcMain.handle(IpcChannels.cacheTest, () => cache.test())
   ipcMain.handle(IpcChannels.metadataRequirements, (_event, rawId: unknown) => metadata.requirementsFor(idSchema.parse(rawId)))
 
   ipcMain.handle(IpcChannels.appState, (event) => {
@@ -392,6 +422,7 @@ export function registerIpcHandlers(services: IpcServices): void {
     const backupPath = path.join(folder, `Orus-backup-${stamp}.orus`)
     scanService.cancel()
     playtime.stop()
+    account.stop()
     const exported = await backup.export(backupPath)
     const check = await backup.verify(backupPath)
     if (check.games !== exported.games || check.sessions !== exported.sessions) throw new Error('The backup did not check out, so nothing was deleted')
@@ -426,13 +457,13 @@ export function registerIpcHandlers(services: IpcServices): void {
 
   ipcMain.handle(IpcChannels.settingsSetSkin, (_event, rawSkin: unknown) => {
     settings.setSkin(skinSchema.parse(rawSkin))
-    return settingsState()
+    return profileChanged(settingsState())
   })
 
   ipcMain.handle(IpcChannels.profileGet, () => profile.get())
   ipcMain.handle(IpcChannels.profileSave, (_event, rawName: unknown) => {
     const name = z.string().trim().min(1).max(40).parse(rawName)
-    return profile.setName(name)
+    return profileChanged(profile.setName(name))
   })
   ipcMain.handle(IpcChannels.profileChoosePhoto, async (event) => {
     const window = BrowserWindow.fromWebContents(event.sender)
@@ -444,10 +475,10 @@ export function registerIpcHandlers(services: IpcServices): void {
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     const file = result.filePaths[0]
     if (result.canceled || !file) return null
-    return profile.setPhotoFromFile(file)
+    return profileChanged(await profile.setPhotoFromFile(file))
   })
-  ipcMain.handle(IpcChannels.profileRemovePhoto, () => profile.removePhoto())
-  ipcMain.handle(IpcChannels.profileDelete, () => profile.remove())
+  ipcMain.handle(IpcChannels.profileRemovePhoto, async () => profileChanged(await profile.removePhoto()))
+  ipcMain.handle(IpcChannels.profileDelete, async () => profileChanged(await profile.remove()))
 
   ipcMain.handle(IpcChannels.dataExport, async (event) => {
     const window = BrowserWindow.fromWebContents(event.sender)

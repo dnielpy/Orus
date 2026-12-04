@@ -1,0 +1,154 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AccountState, Game } from '../src/shared/types'
+import { tempDir } from './fixtures'
+
+vi.mock('../src/main/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+
+const { AccountService, normalizeServerUrl } = await import('../src/main/account/accountService')
+
+function game(id: number, extra: Partial<Game> = {}): Game {
+  return {
+    id,
+    title: `Game ${id}`,
+    iconPath: null,
+    metadata: null,
+    launch: null,
+    ...extra
+  } as Game
+}
+
+interface Call {
+  method: string
+  url: string
+  headers: Record<string, string>
+  body: unknown
+}
+
+function setup(responses: Record<string, unknown> = {}) {
+  const dir = tempDir('orus-account-')
+  const settings = new Map<string, string>()
+  let token: string | null = null
+  const calls: Call[] = []
+  const states: AccountState[] = []
+  const games: Game[] = []
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    const route = `${init?.method ?? 'GET'} ${new URL(url).pathname}`
+    const raw = init?.body
+    calls.push({ method: init?.method ?? 'GET', url, headers: (init?.headers ?? {}) as Record<string, string>, body: typeof raw === 'string' ? JSON.parse(raw) : raw })
+    const answer = Object.entries(responses).find(([key]) => route.startsWith(key))?.[1]
+    if (answer instanceof Response) return answer
+    if (answer === undefined) return new Response(null, { status: 204 })
+    return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  })
+  const service = new AccountService({
+    getSetting: (key) => settings.get(key) ?? null,
+    setSetting: (key, value) => void settings.set(key, value),
+    deleteSetting: (key) => void settings.delete(key),
+    getToken: () => token,
+    setToken: (value) => {
+      token = value
+    },
+    listGames: () => games,
+    sessionsSince: (id) => [{ id, gameId: 1, startedAt: '2026-12-01T20:00:00Z', endedAt: '2026-12-01T21:00:00Z', seconds: 3600 }],
+    profile: () => ({ created: true, name: 'Dani', avatarFile: 'me.png' }),
+    skin: () => 'cinema',
+    hardware: () => null,
+    directories: { games: path.join(dir.path, 'games'), icons: path.join(dir.path, 'icons'), profile: path.join(dir.path, 'profile') },
+    appVersion: '2.0.0',
+    deviceName: 'DESK',
+    fetch,
+    onChange: (state) => states.push(state)
+  })
+  return { service, settings, calls, states, games, dir, token: () => token }
+}
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+})
+
+describe('normalizeServerUrl', () => {
+  it('adds http and drops trailing slashes', () => {
+    expect(normalizeServerUrl(' 192.168.20.188:3030/ ')).toBe('http://192.168.20.188:3030')
+    expect(normalizeServerUrl('https://orus.example.com')).toBe('https://orus.example.com')
+    expect(() => normalizeServerUrl('  ')).toThrow()
+  })
+})
+
+describe('AccountService', () => {
+  it('signs in, keeps the token and syncs the library', async () => {
+    const { service, calls, token, settings, dir } = setup({
+      'POST /api/auth/login': { user: { id: 1, username: 'Daniel', displayName: 'Daniel' }, token: 'tok' },
+      'GET /api/config': { lancacheIp: '10.0.0.5', lancacheHost: 'lancache.steamcontent.com' },
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 9, media: { games: {}, icons: [], profile: [] } }
+    })
+    cleanups.push(dir.cleanup)
+    const state = await service.login('Daniel', 'secret123')
+    service.stop()
+    expect(token()).toBe('tok')
+    expect(state.user?.username).toBe('Daniel')
+    expect(state.lastSyncAt).toBe('2026-12-04T10:00:00Z')
+    expect(service.lancacheIp()).toBe('10.0.0.5')
+    expect(settings.get('account.sessionAck')).toBe('9')
+
+    const login = calls.find((call) => call.url.endsWith('/api/auth/login'))!
+    expect(login.body).toMatchObject({ client: 'launcher', deviceName: 'DESK' })
+    const sync = calls.find((call) => call.url.endsWith('/api/sync'))!
+    expect(sync.headers['Authorization']).toBe('Bearer tok')
+    expect(sync.body).toMatchObject({ device: { name: 'DESK', appVersion: '2.0.0' }, profile: { name: 'Dani', avatarFile: 'me.png', skin: 'cinema' } })
+    expect((sync.body as { sessions: unknown[] }).sessions).toHaveLength(1)
+  })
+
+  it('reports an unreachable server and keeps working offline', async () => {
+    const { service, dir } = setup()
+    cleanups.push(dir.cleanup)
+    const failing = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    ;(service as unknown as { deps: { fetch: unknown } }).deps.fetch = failing
+    await expect(service.login('Daniel', 'secret123')).rejects.toThrow(/Could not reach/)
+    expect(service.state().user).toBeNull()
+    expect(service.state().online).toBe(false)
+  })
+
+  it('lists only the images the server lacks', async () => {
+    const { service, games, dir } = setup()
+    cleanups.push(dir.cleanup)
+    mkdirSync(path.join(dir.path, 'games', '3'), { recursive: true })
+    mkdirSync(path.join(dir.path, 'icons'), { recursive: true })
+    mkdirSync(path.join(dir.path, 'profile'), { recursive: true })
+    for (const file of ['cover.jpg', 'hero.jpg']) writeFileSync(path.join(dir.path, 'games', '3', file), 'x')
+    writeFileSync(path.join(dir.path, 'icons', 'hades.png'), 'x')
+    writeFileSync(path.join(dir.path, 'profile', 'me.png'), 'x')
+    games.push(
+      game(3, {
+        iconPath: 'C:\\Users\\me\\AppData\\Roaming\\Orus\\icons\\hades.png',
+        metadata: { coverFile: 'cover.jpg', heroFile: 'hero.jpg', logoFile: 'missing.png', screenshotFiles: [] } as unknown as Game['metadata']
+      }),
+      game(4, { iconPath: 'hades.png' })
+    )
+    const urls = service.missingMedia({ games: { '3': ['cover.jpg'] }, icons: [], profile: ['me.png'] }).map((upload) => upload.url)
+    const device = service.deviceId()
+    expect(urls).toEqual([`/api/sync/media/${device}/games/3/hero.jpg`, `/api/sync/media/${device}/icons/hades.png`])
+  })
+
+  it('refuses Steam calls outside the allowed list and without an account', async () => {
+    const { service, dir } = setup()
+    cleanups.push(dir.cleanup)
+    await expect(service.steam({ method: 'GET', path: '../../etc' })).rejects.toThrow(/not allowed/)
+    await expect(service.steam({ method: 'GET', path: 'status' })).rejects.toThrow(/Sign in/)
+  })
+
+  it('signs out when the server forgets the login', async () => {
+    const { service, settings, dir } = setup({ 'POST /api/sync': new Response(JSON.stringify({ detail: 'Not signed in' }), { status: 401 }) })
+    cleanups.push(dir.cleanup)
+    settings.set('account.user', JSON.stringify({ id: 1, username: 'Daniel', displayName: null }))
+    ;(service as unknown as { deps: { setToken: (t: string) => void } }).deps.setToken('old')
+    const state = await service.syncNow()
+    service.stop()
+    expect(state.user).toBeNull()
+    expect(state.error).toMatch(/Sign in again/)
+  })
+})

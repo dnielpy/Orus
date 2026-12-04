@@ -153,6 +153,19 @@ export interface Game {
   addedAt: string
   updatedAt: string
   lastSeenAt: string
+  /** On the web: the PCs that have this game. Not set in the launcher. */
+  devices?: GameDevice[]
+  /** On the web: the Steam app id the server worked out. The launcher reads it from the launch target. */
+  steamAppId?: number | null
+}
+
+/** One PC's copy of a game, as the web shows it. */
+export interface GameDevice {
+  id: string
+  name: string
+  status: GameStatus | null
+  installPath: string | null
+  playtimeSeconds: number
 }
 
 /** Fields the user changed by hand. A rescan never overwrites these. */
@@ -265,7 +278,7 @@ export interface UpdateStatus {
   checkedAt: string | null
 }
 
-/** The local profile. It never leaves this PC; there is no account. */
+/** The profile: kept on this PC and, once signed in, sent to the Orus server. */
 export interface ProfileState {
   /** True once the user chose a name. */
   created: boolean
@@ -289,4 +302,168 @@ export interface ImportSummary {
   imagesRestored: number
   profileRestored: boolean
   exportedAt: string | null
+}
+
+/** A recorded play session. Day totals are worked out in local time from these. */
+export interface PlaySessionRecord {
+  gameId: number
+  startedAt: string
+  endedAt: string
+  seconds: number
+}
+
+export interface AccountUser {
+  id: number
+  username: string
+  displayName: string | null
+}
+
+/** The Orus account this PC syncs to. Without one, everything stays on this PC. */
+export interface AccountState {
+  serverUrl: string
+  user: AccountUser | null
+  /** The name this PC goes by on the server. */
+  deviceName: string
+  /** The server answered the last time it was asked. */
+  online: boolean
+  syncing: boolean
+  lastSyncAt: string | null
+  /** Changes are waiting to be sent (the last sync failed or a new one is due). */
+  pending: boolean
+  error: string | null
+}
+
+/** A PC signed in to the account, as the server last saw it. */
+export interface AccountDevice {
+  id: string
+  name: string
+  appVersion: string | null
+  hardware: HardwareInfo | null
+  lastSyncAt: string | null
+}
+
+/** Whether this PC downloads Steam games through the Orus cache. */
+export interface CacheStatus {
+  /** The cache only works on Windows, where the launcher edits the hosts file. */
+  supported: boolean
+  lancacheIp: string
+  lancacheHost: string
+  /** The hosts file has the cache's line. */
+  hostsLine: boolean
+  /** What the cache's name resolves to on this PC, or null when it does not resolve. */
+  resolvedTo: string | null
+  /** The cache answered its heartbeat. Null until tested. */
+  reachable: boolean | null
+  checkedAt: string | null
+  error: string | null
+}
+
+export interface CacheEnableResult {
+  ok: boolean
+  /** declined: the person said no to the administrator prompt. */
+  reason: 'declined' | 'failed' | null
+  status: CacheStatus
+}
+
+export type SteamAppState = 'up_to_date' | 'needs_download' | 'downloaded' | 'unavailable' | 'unknown'
+
+export interface SteamArt {
+  cover: string
+  cover_2x: string
+  header: string
+  hero: string
+  logo: string
+}
+
+export interface SteamQueueRef {
+  where: 'current' | 'updates' | 'games'
+  id: string
+  kind: string
+  status?: string
+}
+
+/** A game of the Steam account the server downloads for. */
+export interface SteamApp {
+  app_id: number
+  name: string
+  bytes: number | null
+  state: SteamAppState
+  last_downloaded_at: string | null
+  art: SteamArt | null
+  queue: SteamQueueRef | null
+}
+
+export interface SteamLibrary {
+  scanned_at: string | null
+  scanning: boolean
+  apps: SteamApp[]
+}
+
+export interface SteamQueueItem {
+  id: string
+  app_id: number
+  name: string
+  kind: 'update' | 'game' | string
+  status?: string
+  bytes?: number | null
+  added_at?: string
+  art?: SteamArt | null
+}
+
+export interface SteamProgress {
+  mode: string
+  phase: string
+  current: {
+    name: string
+    app_id: number | null
+    started_at: string | null
+    total_bytes: number | null
+    downloaded_bytes: number
+    percent: number | null
+  } | null
+  speed: { now_bytes_per_second: number; average_bytes_per_second: number; eta_seconds: number | null } | null
+}
+
+export interface SteamHistoryItem {
+  id: string
+  app_id: number
+  name: string
+  kind: string
+  result: string
+  bytes: number | null
+  started_at: string | null
+  finished_at: string | null
+  duration_seconds: number | null
+  reason: string | null
+  art?: SteamArt | null
+}
+
+export interface SteamStatus {
+  active: boolean
+  worker: 'idle' | 'scanning' | 'downloading' | 'blocked' | 'waiting_for_internet' | string
+  current: (SteamQueueItem & { progress: SteamProgress | null }) | null
+  updates: SteamQueueItem[]
+  games: SteamQueueItem[]
+  history: SteamHistoryItem[]
+  settings: { auto_update: boolean; interval_minutes: number }
+  last_check: { at: string | null; result: string | null; updates: unknown[]; error: string | null } | null
+  next_check_at: string | null
+  blocked: { reason?: string; message?: string } | string | null
+  internet: { online: boolean | null; checked_at: string | null; break_at: string | null }
+  cache: { bytes: number; measuring: boolean; limit_bytes: number; disk: { total: number; used: number; free: number } | null }
+  logged_in: boolean
+  service: { deployed: boolean; up: boolean; since: string | null; detail: string | null }
+}
+
+export type SteamLoginPhase = 'idle' | 'starting' | 'needs_code' | 'confirm_on_phone' | 'waiting' | 'done' | 'failed'
+
+export interface SteamLoginState {
+  state: SteamLoginPhase
+  code_kind: 'app' | 'email' | null
+  error: string | null
+  prompt: string | null
+  log: string[]
+  started_at: number | null
+  finished_at: number | null
+  logged_in: boolean
 }

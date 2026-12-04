@@ -1,7 +1,10 @@
 import { app, BrowserWindow, net, shell } from 'electron'
+import os from 'node:os'
 import path from 'node:path'
 import { IpcChannels } from '@shared/ipc'
+import { AccountService, LANCACHE_HOST } from './account/accountService'
 import { BackupService } from './backup/backupService'
+import { CacheService } from './cache/cacheService'
 import { openDatabase } from './db/database'
 import { Repository } from './db/repository'
 import { registerIpcHandlers } from './ipc'
@@ -102,6 +105,8 @@ if (!hasLock) {
       changeTimer = setTimeout(() => {
         changeTimer = null
         send(IpcChannels.libraryChanged, { runningGameIds: playtime.runningGameIds() })
+        // Finished games, new covers and imported backups reach the server too.
+        account.requestSync()
       }, 400)
     }
 
@@ -109,7 +114,7 @@ if (!hasLock) {
     const metadata = new MetadataService({
       repository,
       mediaDirectory: gameMediaDirectory(),
-      fetch: (url, init) => net.fetch(url, { headers: { 'User-Agent': `GameLauncher/${app.getVersion()}`, ...init?.headers } }),
+      fetch: (url, init) => net.fetch(url, { headers: { 'User-Agent': `Orus/${app.getVersion()}`, ...init?.headers } }),
       getRawgKey: () => settings.getRawgKey(),
       getSteamGridDbKey: () => settings.getSteamGridDbKey(),
       onProgress: (progress) => send(IpcChannels.metadataProgress, progress),
@@ -130,10 +135,29 @@ if (!hasLock) {
     const profile = new ProfileService(repository, path.join(app.getPath('userData'), 'profile'))
     const backup = new BackupService(repository, profile, { games: gameMediaDirectory(), icons: iconsDirectory() }, app.getVersion())
     const updates = new UpdateService((status) => send(IpcChannels.updatesStatus, status))
+    const account = new AccountService({
+      getSetting: (key) => repository.getSetting(key),
+      setSetting: (key, value) => repository.setSetting(key, value),
+      deleteSetting: (key) => repository.deleteSetting(key),
+      getToken: () => settings.getAccountToken(),
+      setToken: (token) => settings.setAccountToken(token),
+      listGames: () => repository.listGames(),
+      sessionsSince: (id, endedAfter) => repository.sessionsSince(id, endedAfter),
+      profile: () => profile.get(),
+      skin: () => settings.getSkin(),
+      hardware: () => hardware.cached(),
+      directories: { games: gameMediaDirectory(), icons: iconsDirectory(), profile: profile.directory },
+      appVersion: app.getVersion(),
+      deviceName: os.hostname(),
+      fetch: (url, init) => net.fetch(url, init),
+      onChange: (state) => send(IpcChannels.accountChanged, state)
+    })
+    const cache = new CacheService({ lancacheIp: () => account.lancacheIp(), host: LANCACHE_HOST, fetch: (url, init) => net.fetch(url, init) })
 
     handleMediaProtocol({ icons: iconsDirectory(), games: gameMediaDirectory(), profile: profile.directory })
-    registerIpcHandlers({ repository, scanService, metadata, playtime, settings, updates, profile, backup, emulation, hardware, notifyLibraryChanged })
+    registerIpcHandlers({ repository, scanService, metadata, playtime, settings, updates, profile, backup, emulation, hardware, account, cache, notifyLibraryChanged })
     updates.startSchedule()
+    account.start()
     mainWindow = createWindow()
 
     // People who used Orus before the welcome screens existed skip them.
@@ -155,6 +179,7 @@ if (!hasLock) {
       scanService.cancel()
       playtime.stop()
       updates.stop()
+      account.stop()
     })
 
     app.on('will-quit', () => db.close())

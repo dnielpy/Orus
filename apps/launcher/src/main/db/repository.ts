@@ -425,6 +425,25 @@ export class Repository {
     return rows.map((row) => ({ gameId: row.game_id, startedAt: row.started_at, endedAt: row.ended_at, seconds: row.seconds }))
   }
 
+  /** Sessions from `id` on, plus any that ended after `endedAfter`: what the server may not have yet. */
+  sessionsSince(id: number, endedAfter: string | null): { id: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[] {
+    const rows = this.db
+      .prepare('SELECT id, game_id, started_at, ended_at, seconds FROM play_sessions WHERE id >= ? OR ended_at >= ? ORDER BY id')
+      .all(id, endedAfter ?? '9999') as { id: number; game_id: number; started_at: string; ended_at: string; seconds: number }[]
+    return rows.map((row) => ({ id: row.id, gameId: row.game_id, startedAt: row.started_at, endedAt: row.ended_at, seconds: row.seconds }))
+  }
+
+  /** Every session of one game, oldest first. */
+  sessionsForGame(gameId: number): BackupSession[] {
+    const rows = this.db.prepare('SELECT game_id, started_at, ended_at, seconds FROM play_sessions WHERE game_id = ? ORDER BY started_at').all(gameId) as {
+      game_id: number
+      started_at: string
+      ended_at: string
+      seconds: number
+    }[]
+    return rows.map((row) => ({ gameId: row.game_id, startedAt: row.started_at, endedAt: row.ended_at, seconds: row.seconds }))
+  }
+
   /** Adds sessions a game does not have yet (same start time counts as the same session). Returns how many were new. */
   addSessions(gameId: number, sessions: Omit<BackupSession, 'gameId'>[]): number {
     const known = new Set((this.db.prepare('SELECT started_at FROM play_sessions WHERE game_id = ?').all(gameId) as { started_at: string }[]).map((row) => row.started_at))
