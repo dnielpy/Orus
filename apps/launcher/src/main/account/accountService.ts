@@ -6,7 +6,7 @@ import { isAllowedSteamRequest } from '@shared/steamApi'
 import type { AccountDevice, AccountState, AccountUser, Game, HardwareInfo, ProfileState, SkinId } from '@shared/types'
 import { identityKeys } from '@shared/gameIdentity'
 import { log } from '../logger'
-import { type CloudGame, type CloudPlan, isCloudOnly, planCloudMerge } from './cloudLibrary'
+import { type CloudGame, type CloudPlan, type CloudSession, planCloudMerge } from './cloudLibrary'
 
 /** The Orus server on Daniel's home network; any other can be set in Settings. */
 export const DEFAULT_SERVER = 'http://192.168.20.188:3030'
@@ -27,6 +27,7 @@ const KEYS = {
   sessionAck: 'account.sessionAck',
   lastSyncAt: 'account.lastSyncAt',
   removed: 'account.removed',
+  cloudUser: 'account.cloudUser',
   lancacheIp: 'cache.lancacheIp'
 } as const
 
@@ -46,8 +47,17 @@ export interface AccountDeps {
   getToken(): string | null
   setToken(token: string | null): void
   listGames(): Game[]
-  /** Adds the account's games this PC lacks and drops cloud-only games that left the account, in one go. */
+  /** This PC's own games, with only the hours played on this PC: what the server is told. */
+  listGamesForSync(): Game[]
+  /**
+   * Adds the account's games this PC lacks, brings the account's favorite and details into the games it has,
+   * and drops cloud-only games that left the account, in one go. Returns the new games' ids, in order.
+   */
   applyCloudLibrary(plan: CloudPlan): number[]
+  /** Makes the other PCs' sessions here exactly these. */
+  setCloudSessions(sessions: { cloudId: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[]): void
+  /** What came from another account goes. */
+  forgetCloud(): void
   /** Covers of cloud games arrived: the library is shown again. */
   libraryChanged(): void
   sessionsSince(id: number, endedAfter: string | null): SessionRow[]
@@ -80,8 +90,11 @@ interface SyncAnswer {
   syncedAt: string
   lastSessionId: number
   media: MediaInventory
-  /** The account's whole library. Missing from servers older than 2.1. */
-  library?: CloudGame[]
+}
+
+interface CloudAnswer {
+  library: CloudGame[]
+  sessions: CloudSession[]
 }
 
 /** What the server needs to know which game was removed. */
@@ -282,13 +295,14 @@ export class AccountService {
     this.again = false
     this.emit()
     try {
+      // The account is the source of truth: take it first, then tell it what changed here.
+      await this.takeCloudLibrary()
       const removed = this.removed()
       const answer = await this.sendLibrary(removed)
       this.deps.setSetting(KEYS.sessionAck, String(answer.lastSessionId))
       this.deps.setSetting(KEYS.lastSyncAt, answer.syncedAt)
       // Removals made while this sync was on its way go next time.
       this.deps.setSetting(KEYS.removed, JSON.stringify(this.removed().slice(removed.length)))
-      if (Array.isArray(answer.library)) await this.takeCloudLibrary(answer.library)
       await this.uploadMedia(answer.media)
       this.online = true
       this.error = null
@@ -334,27 +348,62 @@ export class AccountService {
 
   /** Games on this PC for real, the ones it tells the server about. Cloud-only games came from the server. */
   private localGames(): Game[] {
-    return this.deps.listGames().filter((game) => !isCloudOnly(game))
+    return this.deps.listGamesForSync()
   }
 
-  /** The server's library is the source of truth: every game of the account shows up here, once. */
-  private async takeCloudLibrary(library: CloudGame[]): Promise<void> {
-    // A game removed here while the answer was on its way is not brought back.
-    const removed = new Set(this.removed().flatMap((game) => identityKeys(game)))
-    const kept = library.filter((game) => !(game.keys ?? identityKeys(game)).some((key) => removed.has(key)))
-    const plan = planCloudMerge(this.deps.listGames(), kept)
-    if (plan.inserts.length > 0 || plan.drop.length > 0) {
-      const ids = this.deps.applyCloudLibrary(plan)
-      log.info(`Account library: ${plan.inserts.length} games added from the cloud, ${plan.drop.length} dropped`)
-      if (await this.downloadCovers(plan.inserts.map((insert, index) => ({ id: ids[index], cloud: insert.cloud })))) this.deps.libraryChanged()
+  /**
+   * The account's library is the source of truth: every game of the account shows up here once, with its
+   * favorite, details, covers, and the hours and sessions played on the other PCs.
+   */
+  private async takeCloudLibrary(): Promise<void> {
+    const user = this.user()
+    if (!user) return
+    let cloud: CloudAnswer | null
+    try {
+      cloud = (await this.call('GET', `/api/sync/library?deviceId=${encodeURIComponent(this.deviceId())}`)) as CloudAnswer | null
+    } catch (error) {
+      // A server without this route is older than the launcher: it still takes what this PC sends.
+      if (error instanceof AccountError && (error.status === 404 || error.status === 405)) {
+        log.warn('The Orus server cannot send the account library yet; update the server')
+        return
+      }
+      throw error
     }
+    if (!cloud || !Array.isArray(cloud.library)) return
+    if (this.deps.getSetting(KEYS.cloudUser) !== String(user.id)) {
+      this.deps.forgetCloud()
+      this.deps.setSetting(KEYS.cloudUser, String(user.id))
+    }
+    // A game removed here and not yet sent is not brought back.
+    const removed = new Set(this.removed().flatMap((game) => identityKeys(game)))
+    const library = (cloud.library ?? []).filter((game) => !(game.keys ?? identityKeys(game)).some((key) => removed.has(key)))
+    const plan = planCloudMerge(this.deps.listGames(), library)
+    const ids = this.deps.applyCloudLibrary(plan)
+
+    const localOf = new Map<number, number>()
+    for (const link of plan.links) localOf.set(link.cloud.id, link.localId)
+    plan.inserts.forEach((insert, index) => {
+      const id = ids[index]
+      if (id !== undefined) localOf.set(insert.cloud.id, id)
+    })
+    const sessions = (cloud.sessions ?? []).flatMap((session) => {
+      const gameId = localOf.get(session.gameId)
+      return gameId === undefined ? [] : [{ cloudId: session.id, gameId, startedAt: session.startedAt, endedAt: session.endedAt, seconds: session.seconds }]
+    })
+    this.deps.setCloudSessions(sessions)
+    log.info(`Account library: ${library.length} games (${plan.inserts.length} new here, ${plan.drop.length} dropped), ${sessions.length} sessions from other PCs`)
+    this.deps.libraryChanged()
+
+    const covers = [...plan.inserts.map((insert, index) => ({ id: ids[index], cloud: insert.cloud })), ...plan.links.map((link) => ({ id: link.localId, cloud: link.cloud }))]
+    if (await this.downloadCovers(covers)) this.deps.libraryChanged()
   }
 
-  /** Covers and artwork of games that came from the cloud, so they look the same as on the PC that has them. */
+  /** Covers and artwork this PC lacks, from the server, so every game looks the same as on the PC that has it. */
   private async downloadCovers(games: { id: number | undefined; cloud: CloudGame }[]): Promise<boolean> {
     let any = false
+    const local = new Map(this.deps.listGames().map((game) => [game.id, game]))
     for (const { id, cloud } of games) {
-      const metadata = cloud.metadata
+      const metadata = id === undefined ? null : local.get(id)?.metadata
       if (id === undefined || !metadata) continue
       const files = [metadata.coverFile, metadata.heroFile, metadata.logoFile, ...(metadata.screenshotFiles ?? [])]
       for (const file of new Set(files)) {

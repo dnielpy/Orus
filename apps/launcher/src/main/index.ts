@@ -143,15 +143,29 @@ if (!hasLock) {
       getToken: () => settings.getAccountToken(),
       setToken: (token) => settings.setAccountToken(token),
       listGames: () => repository.listGames(),
+      listGamesForSync: () => repository.listGamesForSync(),
       applyCloudLibrary: (plan) => {
         const ids: number[] = []
         repository.transaction(() => {
           repository.deleteGames(plan.drop)
           for (const insert of plan.inserts) ids.push(repository.insertBackupGame(insert.game))
+          for (const link of plan.links) {
+            const game = repository.getGame(link.localId)
+            if (game) repository.mergeBackupGame(game, { ...link.game, id: game.id })
+          }
         })
         for (const id of plan.drop) rmSync(path.join(gameMediaDirectory(), String(id)), { recursive: true, force: true })
-        notifyLibraryChanged()
         return ids
+      },
+      setCloudSessions: (sessions) => {
+        repository.transaction(() => {
+          const keep = new Set(sessions.map((session) => session.cloudId))
+          repository.deleteCloudSessions(repository.cloudSessionIds().filter((id) => !keep.has(id)))
+          repository.importCloudSessions(sessions)
+        })
+      },
+      forgetCloud: () => {
+        for (const id of repository.forgetCloud()) rmSync(path.join(gameMediaDirectory(), String(id)), { recursive: true, force: true })
       },
       libraryChanged: () => send(IpcChannels.libraryChanged, { runningGameIds: playtime.runningGameIds() }),
       sessionsSince: (id, endedAfter) => repository.sessionsSince(id, endedAfter),

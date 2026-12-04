@@ -224,3 +224,32 @@ describe.runIf(sqliteAvailable)('sessions for the account sync', () => {
     expect(repository.sessionsForGame(gameId)).toHaveLength(2)
   })
 })
+
+describe.skipIf(!sqliteAvailable)('Repository: the account library', () => {
+  it('keeps the other PCs sessions apart from what this PC sends', async () => {
+    const { cloudOnlyGame } = await import('../src/main/account/cloudLibrary')
+    const repository = setup()
+    const id = repository.insertGame(candidate())
+    const cloudOnly = repository.insertBackupGame(cloudOnlyGame({ id: 9, title: 'Hades' }, ['title:pc:hades'], '2026-12-04T00:00:00Z'))
+    const own = repository.startSession(id, '2026-12-01T20:00:00Z')
+    repository.extendSession(own, '2026-12-01T21:00:00Z', 3600)
+    repository.importCloudSessions([
+      { cloudId: 70, gameId: id, startedAt: '2026-12-02T20:00:00Z', endedAt: '2026-12-02T20:30:00Z', seconds: 1800 },
+      { cloudId: 71, gameId: cloudOnly, startedAt: '2026-12-03T20:00:00Z', endedAt: '2026-12-03T20:10:00Z', seconds: 600 }
+    ])
+    // Taking the same sessions again updates them.
+    repository.importCloudSessions([{ cloudId: 70, gameId: id, startedAt: '2026-12-02T20:00:00Z', endedAt: '2026-12-02T21:00:00Z', seconds: 3600 }])
+
+    expect(repository.getGame(id)?.playtimeSeconds).toBe(7200)
+    expect(repository.getGame(cloudOnly)?.playtimeSeconds).toBe(600)
+    expect(repository.sessionsSince(0, null).map((session) => session.id)).toEqual([own])
+    expect(repository.listGamesForSync().map((game) => [game.id, game.playtimeSeconds])).toEqual([[id, 3600]])
+    expect(repository.listSessions()).toHaveLength(1)
+
+    repository.deleteCloudSessions([70])
+    expect(repository.cloudSessionIds()).toEqual([71])
+    expect(repository.forgetCloud()).toEqual([cloudOnly])
+    expect(repository.cloudSessionIds()).toEqual([])
+    expect(repository.listGames().map((game) => game.id)).toEqual([id])
+  })
+})

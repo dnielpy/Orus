@@ -78,6 +78,20 @@ class SyncOut(Camel):
     library: list[dict[str, Any]] = []
 
 
+class CloudSessionOut(Camel):
+    # The server's id: a launcher keeps it so the same session is never taken twice
+    id: int
+    game_id: int
+    started_at: datetime
+    ended_at: datetime
+    seconds: int
+
+
+class CloudLibraryOut(Camel):
+    library: list[dict[str, Any]]
+    sessions: list[CloudSessionOut]
+
+
 class SessionOut(Camel):
     game_id: int
     started_at: datetime

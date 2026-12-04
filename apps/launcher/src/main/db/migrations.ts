@@ -132,5 +132,14 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
     // The library no longer hides games (Remove from library replaced it): bring hidden games back.
     version: 5,
     sql: `UPDATE games SET hidden = 0 WHERE category = 'game';`
+  },
+  {
+    // Play sessions of the account's other PCs, taken from the server. cloud_id is the server's id;
+    // NULL is a session played on this PC, the only kind that is sent to the server.
+    version: 6,
+    sql: `
+      ALTER TABLE play_sessions ADD COLUMN cloud_id INTEGER;
+      CREATE UNIQUE INDEX play_sessions_cloud ON play_sessions(cloud_id);
+    `
   }
 ]

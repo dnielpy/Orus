@@ -59,8 +59,9 @@ interface RootRow {
   last_scanned_at: string | null
 }
 
-/** Games plus their play statistics, computed from the sessions table. */
-const GAME_SELECT = `
+/** Games plus their play statistics, computed from the sessions table (`where` narrows the sessions). */
+function gameSelect(where = ''): string {
+  return `
   SELECT g.*,
     COALESCE(s.total, 0) AS playtime_seconds,
     s.last_played AS last_played_at,
@@ -68,8 +69,15 @@ const GAME_SELECT = `
   FROM games g
   LEFT JOIN (
     SELECT game_id, SUM(seconds) AS total, MAX(started_at) AS last_played, COUNT(*) AS count
-    FROM play_sessions GROUP BY game_id
+    FROM play_sessions ${where} GROUP BY game_id
   ) s ON s.game_id = g.id`
+}
+
+/** Statistics over every session, this PC's and the account's other PCs'. */
+const GAME_SELECT = gameSelect()
+
+/** Where a game lives only in the account (see account/cloudLibrary.ts). */
+const CLOUD_ONLY = "install_path LIKE 'orus-cloud://%'"
 
 function parseJson<T>(value: string | null, fallback: T): T {
   if (!value) return fallback
@@ -143,6 +151,12 @@ export class Repository {
 
   listGames(): Game[] {
     const rows = this.db.prepare(`${GAME_SELECT} ORDER BY g.title COLLATE NOCASE`).all() as GameRow[]
+    return rows.map(toGame)
+  }
+
+  /** This PC's games with the hours played on this PC only: what the server is told. */
+  listGamesForSync(): Game[] {
+    const rows = this.db.prepare(`${gameSelect('WHERE cloud_id IS NULL')} WHERE NOT (g.${CLOUD_ONLY}) ORDER BY g.title COLLATE NOCASE`).all() as GameRow[]
     return rows.map(toGame)
   }
 
@@ -414,9 +428,9 @@ export class Repository {
     this.db.prepare('UPDATE play_sessions SET ended_at = ?, seconds = ? WHERE id = ?').run(endedAt, Math.max(0, Math.round(seconds)), sessionId)
   }
 
-  /** Every recorded session, for backups. */
+  /** Every session played on this PC, for backups. The other PCs' sessions are in the account. */
   listSessions(): BackupSession[] {
-    const rows = this.db.prepare('SELECT game_id, started_at, ended_at, seconds FROM play_sessions ORDER BY game_id, started_at').all() as {
+    const rows = this.db.prepare('SELECT game_id, started_at, ended_at, seconds FROM play_sessions WHERE cloud_id IS NULL ORDER BY game_id, started_at').all() as {
       game_id: number
       started_at: string
       ended_at: string
@@ -428,7 +442,7 @@ export class Repository {
   /** Sessions from `id` on, plus any that ended after `endedAfter`: what the server may not have yet. */
   sessionsSince(id: number, endedAfter: string | null): { id: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[] {
     const rows = this.db
-      .prepare('SELECT id, game_id, started_at, ended_at, seconds FROM play_sessions WHERE id >= ? OR ended_at >= ? ORDER BY id')
+      .prepare('SELECT id, game_id, started_at, ended_at, seconds FROM play_sessions WHERE cloud_id IS NULL AND (id >= ? OR ended_at >= ?) ORDER BY id')
       .all(id, endedAfter ?? '9999') as { id: number; game_id: number; started_at: string; ended_at: string; seconds: number }[]
     return rows.map((row) => ({ id: row.id, gameId: row.game_id, startedAt: row.started_at, endedAt: row.ended_at, seconds: row.seconds }))
   }
@@ -456,6 +470,35 @@ export class Repository {
       added++
     }
     return added
+  }
+
+  /** Takes the account's other PCs' sessions: new ones are added, known ones (same server id) updated. */
+  importCloudSessions(sessions: { cloudId: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[]): number {
+    const statement = this.db.prepare(
+      `INSERT INTO play_sessions (game_id, started_at, ended_at, seconds, cloud_id) VALUES (@gameId, @startedAt, @endedAt, @seconds, @cloudId)
+       ON CONFLICT(cloud_id) DO UPDATE SET game_id = excluded.game_id, started_at = excluded.started_at, ended_at = excluded.ended_at, seconds = excluded.seconds`
+    )
+    let changed = 0
+    for (const session of sessions) changed += statement.run({ ...session, seconds: Math.max(0, Math.round(session.seconds)) }).changes
+    return changed
+  }
+
+  /** Server ids of the other PCs' sessions this PC has. */
+  cloudSessionIds(): number[] {
+    return (this.db.prepare('SELECT cloud_id FROM play_sessions WHERE cloud_id IS NOT NULL').all() as { cloud_id: number }[]).map((row) => row.cloud_id)
+  }
+
+  deleteCloudSessions(cloudIds: number[]): void {
+    const statement = this.db.prepare('DELETE FROM play_sessions WHERE cloud_id = ?')
+    for (const id of cloudIds) statement.run(id)
+  }
+
+  /** Signed in to another account: what came from the last one goes. Returns the games removed. */
+  forgetCloud(): number[] {
+    const ids = (this.db.prepare(`SELECT id FROM games WHERE ${CLOUD_ONLY}`).all() as { id: number }[]).map((row) => row.id)
+    this.db.prepare('DELETE FROM play_sessions WHERE cloud_id IS NOT NULL').run()
+    this.deleteGames(ids)
+    return ids
   }
 
   findGameByPath(installPath: string): Game | null {

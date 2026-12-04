@@ -36,6 +36,8 @@ function setup(responses: Record<string, unknown> = {}) {
   const states: AccountState[] = []
   const games: Game[] = []
   const applied: CloudPlan[] = []
+  const cloudSessions: { cloudId: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[] = []
+  const forgotten: number[] = []
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const route = `${init?.method ?? 'GET'} ${new URL(url).pathname}`
     const raw = init?.body
@@ -59,6 +61,9 @@ function setup(responses: Record<string, unknown> = {}) {
       return plan.inserts.map((_, index) => 100 + index)
     },
     libraryChanged: vi.fn(),
+    listGamesForSync: () => games.filter((g) => !g.installPath.startsWith('orus-cloud://')),
+    setCloudSessions: (sessions) => void cloudSessions.splice(0, cloudSessions.length, ...sessions),
+    forgetCloud: () => void forgotten.push(1),
     sessionsSince: (id) => [{ id, gameId: 1, startedAt: '2026-12-01T20:00:00Z', endedAt: '2026-12-01T21:00:00Z', seconds: 3600 }],
     profile: () => ({ created: true, name: 'Dani', avatarFile: 'me.png' }),
     skin: () => 'cinema',
@@ -69,7 +74,7 @@ function setup(responses: Record<string, unknown> = {}) {
     fetch,
     onChange: (state) => states.push(state)
   })
-  return { service, settings, calls, states, games, applied, dir, token: () => token }
+  return { service, settings, calls, states, games, applied, cloudSessions, forgotten, dir, token: () => token }
 }
 
 const cleanups: (() => void)[] = []
@@ -160,34 +165,72 @@ describe('AccountService', () => {
     expect(state.error).toMatch(/Sign in again/)
   })
 
-  it('signs in and shows the whole cloud library, without sending cloud-only games back', async () => {
+  it('signs in and takes the whole cloud library, with the other PCs\' sessions, before sending anything', async () => {
     const steam = { type: 'uri' as const, uri: 'steam://rungameid/1145360' }
-    const { service, calls, games, applied, dir } = setup({
+    const { service, calls, games, applied, cloudSessions, forgotten, settings, dir } = setup({
       'POST /api/auth/login': { user: { id: 1, username: 'Daniel', displayName: 'Daniel' }, token: 'tok' },
       'GET /api/config': { lancacheIp: '10.0.0.5' },
-      'POST /api/sync': {
-        syncedAt: '2026-12-04T10:00:00Z',
-        lastSessionId: 0,
-        media: { games: {}, icons: [], profile: [] },
+      'GET /api/sync/library': {
         library: [
           { id: 10, title: 'Hades', launch: steam, keys: ['steam:1145360', 'title:pc:hades'], category: 'game' },
-          { id: 11, title: 'Celeste', launch: { type: 'exe', exePath: 'D:\\Celeste\\Celeste.exe', args: '', workingDir: 'D:\\Celeste' }, keys: ['title:pc:celeste'], category: 'game' }
+          { id: 11, title: 'Celeste', keys: ['title:pc:celeste'], category: 'game', favorite: true },
+          { id: 12, title: 'Hollow Knight', keys: ['title:pc:hollow knight'], category: 'game' }
+        ],
+        sessions: [
+          { id: 500, gameId: 11, startedAt: '2026-12-01T20:00:00Z', endedAt: '2026-12-01T21:00:00Z', seconds: 3600 },
+          { id: 501, gameId: 12, startedAt: '2026-12-02T20:00:00Z', endedAt: '2026-12-02T20:30:00Z', seconds: 1800 },
+          { id: 502, gameId: 99, startedAt: '2026-12-02T20:00:00Z', endedAt: '2026-12-02T20:30:00Z', seconds: 60 }
         ]
-      }
+      },
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [], profile: [] } }
     })
     cleanups.push(dir.cleanup)
     games.push(game(1, { title: 'Celeste', platform: 'pc' }), game(2, { title: 'Hades', installPath: 'orus-cloud://old', platform: 'pc', launch: steam }), game(3, { title: 'Gone', installPath: 'orus-cloud://gone', platform: 'pc' }))
     await service.login('Daniel', 'secret123')
     service.stop()
-    // Hades is already here as a cloud-only game, Celeste is installed here, Gone left the account.
-    expect(applied).toEqual([{ inserts: [], drop: [3] }])
+
+    // The library is taken before anything is sent.
+    const routes = calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)
+    expect(routes.indexOf('GET /api/sync/library')).toBeLessThan(routes.indexOf('POST /api/sync'))
+    expect(forgotten).toHaveLength(1)
+    expect(settings.get('account.cloudUser')).toBe('1')
+
+    const plan = applied[0]!
+    expect(plan.inserts.map((insert) => insert.game.title)).toEqual(['Hollow Knight'])
+    expect(plan.links.map((link) => [link.cloud.id, link.localId])).toEqual([
+      [10, 2],
+      [11, 1]
+    ])
+    expect(plan.links[1]!.game.favorite).toBe(true)
+    expect(plan.drop).toEqual([3])
+    // Sessions land on the local copy of each game; the new game got id 100.
+    expect(cloudSessions.map((s) => [s.cloudId, s.gameId])).toEqual([
+      [500, 1],
+      [501, 100]
+    ])
+    // Only this PC's own games are sent.
     const sync = calls.find((call) => call.url.endsWith('/api/sync'))!
     expect((sync.body as { games: Game[] }).games.map((g) => g.id)).toEqual([1])
   })
 
+  it('keeps sending to a server that cannot send the library yet', async () => {
+    const { service, calls, settings, dir } = setup({
+      'GET /api/sync/library': new Response(JSON.stringify({ detail: 'Not Found' }), { status: 404 }),
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [], profile: [] } }
+    })
+    cleanups.push(dir.cleanup)
+    settings.set('account.user', JSON.stringify({ id: 1, username: 'Daniel', displayName: null }))
+    ;(service as unknown as { deps: { setToken: (t: string) => void } }).deps.setToken('tok')
+    const state = await service.syncNow()
+    service.stop()
+    expect(state.error).toBeNull()
+    expect(calls.some((call) => call.url.endsWith('/api/sync'))).toBe(true)
+  })
+
   it('tells the server about removed games until a sync takes them', async () => {
     const { service, calls, settings, dir } = setup({
-      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [], profile: [] }, library: [] }
+      'GET /api/sync/library': { library: [], sessions: [] },
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [], profile: [] } }
     })
     cleanups.push(dir.cleanup)
     settings.set('account.user', JSON.stringify({ id: 1, username: 'Daniel', displayName: null }))

@@ -1,6 +1,6 @@
 {
   "name": "orus-launcher",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Orus, a local game library launcher for Windows. Scans your drives, fetches metadata and tracks playtime.",
   "main": "./out/main/index.js",
   "author": "dnielpy",

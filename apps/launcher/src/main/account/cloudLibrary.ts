@@ -21,8 +21,19 @@ export type CloudOnlyGame = Omit<Game, 'id' | 'playtimeSeconds' | 'lastPlayedAt'
 export interface CloudPlan {
   /** Games of the account this PC does not have yet. */
   inserts: { cloud: CloudGame; game: CloudOnlyGame }[]
+  /** Games this PC already has: they take the account's favorite and details where they lack them. */
+  links: { cloud: CloudGame; localId: number; game: CloudOnlyGame }[]
   /** Cloud-only games that left the account, or that this PC now has for real. */
   drop: number[]
+}
+
+/** A play session of another PC, as the server sends it. */
+export interface CloudSession {
+  id: number
+  gameId: number
+  startedAt: string
+  endedAt: string
+  seconds: number
 }
 
 function cloudKeys(cloud: CloudGame): string[] {
@@ -64,21 +75,29 @@ export function cloudOnlyGame(cloud: CloudGame, keys: string[], now: string): Cl
  * and a game this PC already has (installed or not) is never added twice.
  */
 export function planCloudMerge(local: Game[], cloud: CloudGame[], now = new Date().toISOString()): CloudPlan {
-  const realKeys = new Set(local.filter((game) => !isCloudOnly(game)).flatMap((game) => identityKeys(game)))
+  const real = local.filter((game) => !isCloudOnly(game)).map((game) => ({ game, keys: new Set(identityKeys(game)) }))
   const placeholders = local.filter(isCloudOnly).map((game) => ({ game, keys: new Set(identityKeys(game)) }))
   const kept = new Set<number>()
   const taken = new Set<string>()
-  const plan: CloudPlan = { inserts: [], drop: [] }
+  const plan: CloudPlan = { inserts: [], links: [], drop: [] }
 
   for (const game of cloud) {
+    const keys = cloudKeys(game)
+    if (keys.some((key) => taken.has(key))) continue
+    for (const key of keys) taken.add(key)
+    const shared = (entry: { keys: Set<string> }) => keys.some((key) => entry.keys.has(key))
+    // Every game this PC has, installed or not, is linked: its hours on other PCs come with it.
+    const mine = real.find(shared)
+    if (mine) {
+      plan.links.push({ cloud: game, localId: mine.game.id, game: cloudOnlyGame(game, keys, now) })
+      continue
+    }
     // Programs and emulators belong to the PC they were found on.
     if ((game.category ?? 'game') !== 'game' || game.hidden) continue
-    const keys = cloudKeys(game)
-    if (keys.some((key) => realKeys.has(key) || taken.has(key))) continue
-    for (const key of keys) taken.add(key)
-    const placeholder = placeholders.find((entry) => !kept.has(entry.game.id) && keys.some((key) => entry.keys.has(key)))
+    const placeholder = placeholders.find((entry) => !kept.has(entry.game.id) && shared(entry))
     if (placeholder) {
       kept.add(placeholder.game.id)
+      plan.links.push({ cloud: game, localId: placeholder.game.id, game: cloudOnlyGame(game, keys, now) })
       continue
     }
     plan.inserts.push({ cloud: game, game: cloudOnlyGame(game, keys, now) })

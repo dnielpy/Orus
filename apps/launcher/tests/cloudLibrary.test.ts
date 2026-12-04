@@ -32,6 +32,7 @@ describe('planCloudMerge', () => {
       '2026-12-04T00:00:00Z'
     )
     expect(plan.drop).toEqual([])
+    expect(plan.links.map((link) => [link.cloud.id, link.localId])).toEqual([[10, 1]])
     expect(plan.inserts).toHaveLength(1)
     const hades = plan.inserts[0]!.game
     expect(hades).toMatchObject({ title: 'Hades', status: 'missing', sources: ['cloud'], launch: { type: 'uri' }, metadataStatus: 'matched' })
@@ -43,7 +44,9 @@ describe('planCloudMerge', () => {
       [local(1, 'Hades', { launch: { type: 'uri', uri: 'steam://rungameid/1145360' } }), local(2, 'Hades', { installPath: `${CLOUD_PATH_PREFIX}steam:1145360` }), local(3, 'Gone', { installPath: `${CLOUD_PATH_PREFIX}title:pc:gone` })],
       [{ id: 10, title: 'Hades', keys: ['steam:1145360', 'title:pc:hades'] }]
     )
-    expect(plan).toEqual({ inserts: [], drop: [2, 3] })
+    expect(plan.inserts).toEqual([])
+    expect(plan.links.map((link) => link.localId)).toEqual([1])
+    expect(plan.drop).toEqual([2, 3])
   })
 })
 

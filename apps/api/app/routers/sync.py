@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Body, HTTPException, status
+from fastapi import APIRouter, Body, HTTPException, Query, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -17,7 +17,7 @@ from app.library import (
 )
 from app.media import KINDS, MAX_BYTES, drop_game, inventory, media_path, prune_games, write_atomic
 from app.models import Device, Game, PlaySession, User
-from app.schemas import MediaInventory, SyncIn, SyncOut
+from app.schemas import CloudLibraryOut, CloudSessionOut, MediaInventory, SyncIn, SyncOut
 from app.security import UserDep
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -34,6 +34,39 @@ async def own_device(session: SessionDep, user: User, device_id: str) -> Device:
     if device is None or device.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown device")
     return device
+
+
+@router.get("/library", response_model=CloudLibraryOut)
+async def cloud_library(
+    user: UserDep,
+    session: SessionDep,
+    device_id: str = Query(alias="deviceId", min_length=1, max_length=64),
+) -> CloudLibraryOut:
+    """What a launcher takes before it sends anything: the account's whole library, each game once,
+    and the play sessions of every other PC, so its hours and statistics are the account's."""
+    devices = {
+        d.id: d for d in await session.scalars(select(Device).where(Device.user_id == user.id))
+    }
+    groups = await load_groups(session, user.id)
+    shown_of = {member.id: group.shown.id for group in groups for member in group.members}
+    rows = await session.scalars(
+        select(PlaySession)
+        .where(PlaySession.user_id == user.id, PlaySession.device_id != device_id)
+        .order_by(PlaySession.id)
+    )
+    return CloudLibraryOut(
+        library=[merge(group, devices) for group in groups],
+        sessions=[
+            CloudSessionOut(
+                id=row.id,
+                game_id=shown_of.get(row.game_id, row.game_id),
+                started_at=row.started_at,
+                ended_at=row.ended_at,
+                seconds=row.seconds,
+            )
+            for row in rows
+        ],
+    )
 
 
 @router.post("", response_model=SyncOut)

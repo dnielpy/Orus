@@ -197,3 +197,31 @@ async def test_a_game_removed_on_one_pc_leaves_every_pc(launcher: AsyncClient):
     )
     assert [g["title"] for g in answer.json()["library"]] == ["Celeste"]
     assert [g["title"] for g in (await launcher.get("/api/library")).json()] == ["Celeste"]
+
+
+async def test_a_launcher_takes_the_library_and_the_other_pcs_sessions(launcher: AsyncClient):
+    steam = {"type": "uri", "uri": "steam://rungameid/1145360"}
+    await launcher.post(
+        "/api/sync",
+        json=payload(
+            games=[game(1, "Hades", launch=steam), game(2, "Celeste")],
+            sessions=[session(4, 1, "2026-12-01T20:00:00Z", "2026-12-01T21:00:00Z", 3600)],
+        ),
+    )
+    await launcher.post(
+        "/api/sync",
+        json=payload(
+            device=OTHER,
+            name="Laptop",
+            games=[game(8, "HADES", launch=steam)],
+            sessions=[session(1, 8, "2026-12-02T20:00:00Z", "2026-12-02T20:30:00Z", 1800)],
+        ),
+    )
+    answer = await launcher.get("/api/sync/library", params={"deviceId": OTHER})
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert sorted(g["title"] for g in body["library"]) == ["Celeste", "Hades"]
+    hades = next(g for g in body["library"] if g["title"] == "Hades")
+    # Only the other PC's sessions, pointing at the merged game
+    assert [(s["gameId"], s["seconds"]) for s in body["sessions"]] == [(hades["id"], 3600)]
+    assert isinstance(body["sessions"][0]["id"], int)
