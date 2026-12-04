@@ -1,3 +1,4 @@
+import { isWeb } from '../platform'
 import { useRef } from 'react'
 import type { Game } from '@shared/types'
 import { Hero } from '../components/GameArt'
@@ -105,6 +106,14 @@ export function HomeView() {
 /** Shown by every skin when no game is installed yet. */
 export function EmptyHome() {
   const { scanning, startScan } = useLauncher()
+  if (isWeb()) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
+        <h1 className="font-display text-4xl font-semibold">No games yet</h1>
+        <p className="max-w-md text-muted">Sign in to this account from the Orus launcher on your PC. Its games, hours and covers show up here after the first sync.</p>
+      </div>
+    )
+  }
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
         <h1 className="font-display text-4xl font-semibold">{scanning ? 'Looking for your games' : 'Your library is empty'}</h1>

@@ -1,4 +1,9 @@
-/* The launcher is a full-screen window; the browser page scrolls inside the app like it does. */
+/* The launcher's styles. Tailwind only looks for classes inside apps/web by itself, so it is pointed at
+   the launcher's renderer and shared code too: every class the reused components use gets generated. */
+@import '../../launcher/src/renderer/src/styles.css';
+@source '../../launcher/src/renderer/src';
+@source '../../launcher/src/shared';
+
 html {
   color-scheme: dark;
 }
