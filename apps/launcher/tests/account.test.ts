@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountState, Game } from '../src/shared/types'
+import type { CloudPlan } from '../src/main/account/cloudLibrary'
 import { tempDir } from './fixtures'
 
 vi.mock('../src/main/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
@@ -12,6 +13,7 @@ function game(id: number, extra: Partial<Game> = {}): Game {
   return {
     id,
     title: `Game ${id}`,
+    installPath: `C:\\Games\\${id}`,
     iconPath: null,
     metadata: null,
     launch: null,
@@ -33,6 +35,7 @@ function setup(responses: Record<string, unknown> = {}) {
   const calls: Call[] = []
   const states: AccountState[] = []
   const games: Game[] = []
+  const applied: CloudPlan[] = []
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const route = `${init?.method ?? 'GET'} ${new URL(url).pathname}`
     const raw = init?.body
@@ -51,6 +54,11 @@ function setup(responses: Record<string, unknown> = {}) {
       token = value
     },
     listGames: () => games,
+    applyCloudLibrary: (plan) => {
+      applied.push(plan)
+      return plan.inserts.map((_, index) => 100 + index)
+    },
+    libraryChanged: vi.fn(),
     sessionsSince: (id) => [{ id, gameId: 1, startedAt: '2026-12-01T20:00:00Z', endedAt: '2026-12-01T21:00:00Z', seconds: 3600 }],
     profile: () => ({ created: true, name: 'Dani', avatarFile: 'me.png' }),
     skin: () => 'cinema',
@@ -61,7 +69,7 @@ function setup(responses: Record<string, unknown> = {}) {
     fetch,
     onChange: (state) => states.push(state)
   })
-  return { service, settings, calls, states, games, dir, token: () => token }
+  return { service, settings, calls, states, games, applied, dir, token: () => token }
 }
 
 const cleanups: (() => void)[] = []
@@ -150,5 +158,45 @@ describe('AccountService', () => {
     service.stop()
     expect(state.user).toBeNull()
     expect(state.error).toMatch(/Sign in again/)
+  })
+
+  it('signs in and shows the whole cloud library, without sending cloud-only games back', async () => {
+    const steam = { type: 'uri' as const, uri: 'steam://rungameid/1145360' }
+    const { service, calls, games, applied, dir } = setup({
+      'POST /api/auth/login': { user: { id: 1, username: 'Daniel', displayName: 'Daniel' }, token: 'tok' },
+      'GET /api/config': { lancacheIp: '10.0.0.5' },
+      'POST /api/sync': {
+        syncedAt: '2026-12-04T10:00:00Z',
+        lastSessionId: 0,
+        media: { games: {}, icons: [], profile: [] },
+        library: [
+          { id: 10, title: 'Hades', launch: steam, keys: ['steam:1145360', 'title:pc:hades'], category: 'game' },
+          { id: 11, title: 'Celeste', launch: { type: 'exe', exePath: 'D:\\Celeste\\Celeste.exe', args: '', workingDir: 'D:\\Celeste' }, keys: ['title:pc:celeste'], category: 'game' }
+        ]
+      }
+    })
+    cleanups.push(dir.cleanup)
+    games.push(game(1, { title: 'Celeste', platform: 'pc' }), game(2, { title: 'Hades', installPath: 'orus-cloud://old', platform: 'pc', launch: steam }), game(3, { title: 'Gone', installPath: 'orus-cloud://gone', platform: 'pc' }))
+    await service.login('Daniel', 'secret123')
+    service.stop()
+    // Hades is already here as a cloud-only game, Celeste is installed here, Gone left the account.
+    expect(applied).toEqual([{ inserts: [], drop: [3] }])
+    const sync = calls.find((call) => call.url.endsWith('/api/sync'))!
+    expect((sync.body as { games: Game[] }).games.map((g) => g.id)).toEqual([1])
+  })
+
+  it('tells the server about removed games until a sync takes them', async () => {
+    const { service, calls, settings, dir } = setup({
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [], profile: [] }, library: [] }
+    })
+    cleanups.push(dir.cleanup)
+    settings.set('account.user', JSON.stringify({ id: 1, username: 'Daniel', displayName: null }))
+    ;(service as unknown as { deps: { setToken: (t: string) => void } }).deps.setToken('tok')
+    service.noteRemoved(game(5, { title: 'Hollow Knight', platform: 'pc' }))
+    await service.syncNow()
+    service.stop()
+    const sync = calls.find((call) => call.url.endsWith('/api/sync'))!
+    expect((sync.body as { removed: unknown[] }).removed).toEqual([{ title: 'Hollow Knight', platform: 'pc', launch: null, metadata: null }])
+    expect(settings.get('account.removed')).toBe('[]')
   })
 })

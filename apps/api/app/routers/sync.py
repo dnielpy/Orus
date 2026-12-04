@@ -6,8 +6,16 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import SessionDep
-from app.library import group_key, media_key, safe_file, steam_app_id
-from app.media import KINDS, MAX_BYTES, inventory, media_path, prune_games, write_atomic
+from app.library import (
+    group_key,
+    identity_keys,
+    load_groups,
+    media_key,
+    merge,
+    safe_file,
+    steam_app_id,
+)
+from app.media import KINDS, MAX_BYTES, drop_game, inventory, media_path, prune_games, write_atomic
 from app.models import Device, Game, PlaySession, User
 from app.schemas import MediaInventory, SyncIn, SyncOut
 from app.security import UserDep
@@ -55,6 +63,18 @@ async def sync(body: SyncIn, user: UserDep, session: SessionDep) -> SyncOut:
             user.skin = body.profile.skin
         avatar = safe_file(body.profile.avatar_file) if body.profile.avatar_file else None
         user.avatar_file = media_key(device.id, avatar) if avatar else None
+
+    # A game removed on one PC leaves the account: every PC's copy goes.
+    removed_keys = set().union(*(identity_keys(game) for game in body.removed))
+    dropped: list[tuple[str, int]] = []
+    if removed_keys:
+        for group in await load_groups(session, user.id):
+            members = group.members
+            if any(identity_keys({**m.data, "title": m.title}) & removed_keys for m in members):
+                for member in members:
+                    dropped.append((member.device_id, member.local_id))
+                    await session.delete(member)
+        await session.flush()
 
     rows = []
     for game in body.games:
@@ -133,10 +153,17 @@ async def sync(body: SyncIn, user: UserDep, session: SessionDep) -> SyncOut:
     )
     await session.commit()
     prune_games(user.id, device.id, keep)
+    for device_id, local_id in dropped:
+        if device_id != device.id or local_id not in keep:
+            drop_game(user.id, device_id, local_id)
+    devices = {
+        d.id: d for d in await session.scalars(select(Device).where(Device.user_id == user.id))
+    }
     return SyncOut(
         synced_at=now,
         last_session_id=last or 0,
         media=MediaInventory(**inventory(user.id, device.id)),
+        library=[merge(group, devices) for group in await load_groups(session, user.id)],
     )
 
 

@@ -15,6 +15,7 @@ import { matchTool } from './scanner/toolCatalog'
 import { extractIcon } from './services/icons'
 import { launchExecutable, launchGame, openGameFolder } from './services/launcher'
 import { planRelocation } from './services/relocate'
+import { isCloudOnly } from './account/cloudLibrary'
 import type { PlaytimeTracker } from './services/playtime'
 import type { HardwareService } from './services/hardware'
 import type { ProfileService } from './services/profile'
@@ -87,6 +88,8 @@ export function registerIpcHandlers(services: IpcServices): void {
   /** Removes a game and everything Orus stored for it: sessions, covers and icon. */
   function removeGame(game: Game): void {
     repository.deleteGames([game.id])
+    // The account's library is the source of truth: the game leaves it too, or the next sync brings it back.
+    account.noteRemoved(game)
     rmSync(path.join(gameMediaDirectory(), String(game.id)), { recursive: true, force: true })
     if (game.iconPath) rmSync(path.join(iconsDirectory(), path.basename(game.iconPath)), { force: true })
   }
@@ -189,8 +192,10 @@ export function registerIpcHandlers(services: IpcServices): void {
     if (!game) return
     // Entries with play history are only hidden, so hours and covers are never lost.
     const hasHistory = game.playtimeSeconds > 0 || game.favorite
-    if (game.sources.includes('manual') && game.sources.length === 1 && !hasHistory) repository.deleteGames([game.id])
-    else repository.updateGame(game.id, { hidden: true })
+    if (game.sources.includes('manual') && game.sources.length === 1 && !hasHistory) {
+      repository.deleteGames([game.id])
+      account.noteRemoved(game)
+    } else repository.updateGame(game.id, { hidden: true })
   })
 
   ipcMain.handle(IpcChannels.libraryChooseLaunchFile, async (event, rawId: unknown) => {
@@ -266,7 +271,8 @@ export function registerIpcHandlers(services: IpcServices): void {
     const window = BrowserWindow.fromWebContents(event.sender)
     const options = {
       title: `Choose the new folder of ${game.title}`,
-      defaultPath: path.dirname(game.installPath),
+      // A game that only came from the account has no folder on this PC yet.
+      defaultPath: isCloudOnly(game) ? undefined : path.dirname(game.installPath),
       properties: ['openDirectory' as const]
     }
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)

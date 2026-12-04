@@ -1,4 +1,5 @@
 import { app, BrowserWindow, net, shell } from 'electron'
+import { rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { IpcChannels } from '@shared/ipc'
@@ -142,6 +143,17 @@ if (!hasLock) {
       getToken: () => settings.getAccountToken(),
       setToken: (token) => settings.setAccountToken(token),
       listGames: () => repository.listGames(),
+      applyCloudLibrary: (plan) => {
+        const ids: number[] = []
+        repository.transaction(() => {
+          repository.deleteGames(plan.drop)
+          for (const insert of plan.inserts) ids.push(repository.insertBackupGame(insert.game))
+        })
+        for (const id of plan.drop) rmSync(path.join(gameMediaDirectory(), String(id)), { recursive: true, force: true })
+        notifyLibraryChanged()
+        return ids
+      },
+      libraryChanged: () => send(IpcChannels.libraryChanged, { runningGameIds: playtime.runningGameIds() }),
       sessionsSince: (id, endedAfter) => repository.sessionsSince(id, endedAfter),
       profile: () => profile.get(),
       skin: () => settings.getSkin(),

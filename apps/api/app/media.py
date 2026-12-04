@@ -59,3 +59,13 @@ def prune_games(user_id: int, device_id: str, keep: set[int]) -> None:
             for file in entry.iterdir():
                 file.unlink(missing_ok=True)
             entry.rmdir()
+
+
+def drop_game(user_id: int, device_id: str, local_id: int) -> None:
+    """Drops the images of one PC's copy of a game."""
+    folder = device_dir(user_id, device_id) / "games" / str(local_id)
+    if not folder.is_dir():
+        return
+    for file in folder.iterdir():
+        file.unlink(missing_ok=True)
+    folder.rmdir()

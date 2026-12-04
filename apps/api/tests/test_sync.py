@@ -154,3 +154,46 @@ async def test_sessions_of_unknown_games_are_skipped(launcher: AsyncClient):
     answer = await launcher.post("/api/sync", json=body)
     assert answer.status_code == 200
     assert answer.json()["lastSessionId"] == 0
+
+
+async def test_a_copy_uploaded_before_its_catalog_match_joins_the_matched_one(
+    launcher: AsyncClient,
+):
+    """A fresh install uploads its scan before metadata arrives: it must not add a second game."""
+    matched = {"source": "rawg", "externalId": "42", "name": "Celeste"}
+    await launcher.post(
+        "/api/sync",
+        json=payload(games=[game(1, "Celeste", metadata=matched, metadataStatus="matched")]),
+    )
+    await launcher.post(
+        "/api/sync", json=payload(device=OTHER, name="Laptop", games=[game(1, "celeste")])
+    )
+    library = (await launcher.get("/api/library")).json()
+    assert len(library) == 1
+    assert sorted(d["name"] for d in library[0]["devices"]) == ["Desk", "Laptop"]
+
+
+async def test_the_sync_answers_with_the_whole_cloud_library(launcher: AsyncClient):
+    steam = {"type": "uri", "uri": "steam://rungameid/1145360"}
+    await launcher.post("/api/sync", json=payload(games=[game(1, "Hades", launch=steam)]))
+    answer = await launcher.post(
+        "/api/sync", json=payload(device=OTHER, name="Laptop", games=[game(1, "Celeste")])
+    )
+    library = answer.json()["library"]
+    assert sorted(g["title"] for g in library) == ["Celeste", "Hades"]
+    hades = next(g for g in library if g["title"] == "Hades")
+    assert "steam:1145360" in hades["keys"]
+    assert "title:pc:hades" in hades["keys"]
+
+
+async def test_a_game_removed_on_one_pc_leaves_every_pc(launcher: AsyncClient):
+    await launcher.post("/api/sync", json=payload(games=[game(1, "Hades"), game(2, "Celeste")]))
+    await launcher.post(
+        "/api/sync", json=payload(device=OTHER, name="Laptop", games=[game(9, "HADES")])
+    )
+    answer = await launcher.post(
+        "/api/sync",
+        json={**payload(games=[game(2, "Celeste")]), "removed": [game(1, "Hades")]},
+    )
+    assert [g["title"] for g in answer.json()["library"]] == ["Celeste"]
+    assert [g["title"] for g in (await launcher.get("/api/library")).json()] == ["Celeste"]

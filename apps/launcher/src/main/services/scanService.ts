@@ -6,6 +6,7 @@ import type { Repository } from '../db/repository'
 import { log } from '../logger'
 import { isSameOrInside, pathExists } from '../scanner/fsUtils'
 import { reconcile } from '../scanner/reconcile'
+import { isCloudOnly, linkScannedToCloud } from '../account/cloudLibrary'
 import { discoverDefaultRoots } from '../scanner/sources/defaultRoots'
 import type { ScanInput, ScanOutput } from '../scanner/types'
 import type { WorkerRequest, WorkerResponse } from '../scanner/worker/protocol'
@@ -144,11 +145,16 @@ export class ScanService {
 
     // Games of a console that is turned off are left alone: they come back as they were when it is turned on again.
     const enabled = new Set(['pc', ...this.emulation.enabledPlatforms()])
+    // Games of the account that are not on this PC yet have no folder to compare: they are left out,
+    // and a scanned game that is one of them fills it in instead of adding a second copy.
     const plan = reconcile(
-      this.repository.storedGamesForReconcile().filter((game) => enabled.has(game.platform ?? 'pc')),
+      this.repository.storedGamesForReconcile().filter((game) => enabled.has(game.platform ?? 'pc') && !isCloudOnly(game)),
       output.games,
       isLocationReachable
     )
+    const linked = linkScannedToCloud(plan.inserts, this.repository.listGames())
+    plan.inserts = linked.inserts
+    plan.relinks.push(...linked.links)
     const newIds: number[] = []
 
     // A game whose folder is still on disk but that the scanner no longer accepts (an update
