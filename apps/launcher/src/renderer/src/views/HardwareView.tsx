@@ -179,7 +179,7 @@ export function HardwareView() {
 
       {/* Details of the selected part slide in on the left. */}
       <aside
-        className={`absolute bottom-28 left-10 top-32 w-[360px] transition-[transform,opacity] duration-500 ease-[cubic-bezier(.2,.8,.2,1)] ${selected ? 'translate-x-0 opacity-100' : 'pointer-events-none -translate-x-8 opacity-0'}`}
+        className={`absolute bottom-6 left-3 right-3 top-auto max-h-[55%] sm:bottom-28 sm:left-10 sm:right-auto sm:top-32 sm:max-h-none sm:w-[360px] transition-[transform,opacity] duration-500 ease-[cubic-bezier(.2,.8,.2,1)] ${selected ? 'translate-x-0 opacity-100' : 'pointer-events-none -translate-x-8 opacity-0'}`}
         aria-live="polite"
       >
         {selected && (

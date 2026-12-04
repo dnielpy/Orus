@@ -128,7 +128,7 @@ function AboutTab({ game }: { game: Game }) {
   const long = (description?.length ?? 0) > 700
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_280px] gap-10">
+    <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-10">
       <div className="flex min-w-0 flex-col gap-6">
         {metadata?.shortDescription && <p className="text-[17px] leading-relaxed text-ink">{metadata.shortDescription}</p>}
         {description && (
@@ -149,7 +149,7 @@ function AboutTab({ game }: { game: Game }) {
           </p>
         )}
         {metadata && metadata.screenshotFiles.length > 0 && (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {metadata.screenshotFiles.map((file) => {
               const url = mediaUrl(game, file)!
               return (
@@ -548,7 +548,7 @@ export function GameModal() {
   }
 
   return (
-    <div data-gamepad-scope="30" className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" onClick={() => select(null)}>
+    <div data-gamepad-scope="30" className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-0 backdrop-blur-sm sm:p-6" onClick={() => select(null)}>
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -556,9 +556,9 @@ export function GameModal() {
         aria-modal="true"
         aria-label={game.title}
         onClick={(event) => event.stopPropagation()}
-        className="relative max-h-[92vh] w-full max-w-[1100px] overflow-y-auto rounded-xl bg-surface shadow-[0_30px_120px_rgba(0,0,0,0.6)] outline-none"
+        className="relative h-full w-full max-w-[1100px] overflow-y-auto bg-surface sm:h-auto sm:max-h-[92vh] sm:rounded-xl shadow-[0_30px_120px_rgba(0,0,0,0.6)] outline-none"
       >
-        <div className="relative h-[320px]">
+        <div className="relative h-[200px] sm:h-[320px]">
           <Hero game={game} className="absolute inset-0" />
           <div className="absolute inset-0 bg-gradient-to-t from-surface via-surface/40 to-transparent" />
           <button
@@ -570,13 +570,13 @@ export function GameModal() {
           >
             ✕
           </button>
-          <div className="absolute bottom-6 left-[268px] right-8">
+          <div className="absolute bottom-6 left-[268px] right-8 hidden md:block">
             {logo ? <img src={logo} alt="" className="max-h-28 max-w-[420px] object-contain object-left drop-shadow-[0_4px_18px_rgba(0,0,0,0.7)]" /> : null}
           </div>
         </div>
 
-        <div className="grid grid-cols-[200px_minmax(0,1fr)] gap-x-9 px-8">
-          <div className="relative z-10 -mt-[190px] aspect-[2/3] w-[200px] overflow-hidden rounded-lg shadow-[0_18px_50px_rgba(0,0,0,0.6)] ring-1 ring-white/10">
+        <div className="grid grid-cols-1 gap-x-9 gap-y-4 px-4 sm:px-8 md:grid-cols-[200px_minmax(0,1fr)]">
+          <div className="relative z-10 -mt-[90px] aspect-[2/3] w-[110px] overflow-hidden md:-mt-[190px] md:w-[200px] rounded-lg shadow-[0_18px_50px_rgba(0,0,0,0.6)] ring-1 ring-white/10">
             <Cover game={game} large />
           </div>
 
@@ -603,7 +603,7 @@ export function GameModal() {
                 <NotInstalledNotice game={game} />
               </>
             )}
-            <div className="grid grid-cols-4 gap-6 border-t border-line pt-5">
+            <div className="grid grid-cols-2 gap-4 border-t border-line pt-5 sm:grid-cols-4 sm:gap-6">
               <Stat label="Played" value={game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '0 h'} />
               <Stat label="Last played" value={formatRelative(game.lastPlayedAt)} />
               <Stat label="Player reviews" value={rating ?? 'No rating'} detail={metadata?.ratingLabel} />
@@ -612,7 +612,7 @@ export function GameModal() {
           </div>
         </div>
 
-        <div className="mt-8 flex gap-6 border-b border-line px-8" role="tablist">
+        <div className="no-scrollbar mt-8 flex gap-6 overflow-x-auto border-b border-line px-4 sm:px-8" role="tablist">
           {(isWeb() ? (['about', 'stats'] as const) : (['about', 'stats', 'manage'] as const)).map((item) => (
             <button
               key={item}
@@ -627,7 +627,7 @@ export function GameModal() {
           ))}
         </div>
 
-        <div className="px-8 py-7">{tab === 'about' ? <AboutTab game={game} /> : tab === 'stats' ? <GameStatsTab game={game} /> : <ManageTab game={game} />}</div>
+        <div className="px-4 py-6 sm:px-8 sm:py-7">{tab === 'about' ? <AboutTab game={game} /> : tab === 'stats' ? <GameStatsTab game={game} /> : <ManageTab game={game} />}</div>
       </div>
     </div>
   )

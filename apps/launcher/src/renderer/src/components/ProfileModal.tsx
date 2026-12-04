@@ -38,7 +38,7 @@ function ProfileForm({ onDone }: { onDone: () => void }) {
 
   return (
     <form
-      className="flex flex-col items-center gap-6 px-8 py-10"
+      className="flex flex-col items-center gap-6 px-5 py-8 sm:px-8 sm:py-10"
       onSubmit={(event) => {
         event.preventDefault()
         if (name.trim()) void save()
@@ -124,7 +124,7 @@ function ProfileOverview({ onEdit }: { onEdit: () => void }) {
   }
 
   return (
-    <div className="flex flex-col gap-7 px-8 py-8">
+    <div className="flex flex-col gap-7 px-5 py-6 sm:px-8 sm:py-8">
       <div className="flex items-center gap-5">
         <Avatar profile={profile} className="h-20 w-20" textClass="text-3xl" />
         <div className="min-w-0 flex-1">
@@ -145,7 +145,7 @@ function ProfileOverview({ onEdit }: { onEdit: () => void }) {
             View
           </button>
         </div>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Stat label="Time played" value={formatTotalHours(stats.totalSeconds)} />
           <Stat label="Games played" value={String(stats.gamesPlayed)} />
           <Stat label="Play sessions" value={String(stats.sessions)} />
@@ -192,7 +192,7 @@ export function ProfileModal() {
   const showForm = editing || !profile?.created
 
   return (
-    <div data-gamepad-scope="40" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" onClick={() => openProfile(false)}>
+    <div data-gamepad-scope="40" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6" onClick={() => openProfile(false)}>
       <div
         role="dialog"
         aria-modal="true"

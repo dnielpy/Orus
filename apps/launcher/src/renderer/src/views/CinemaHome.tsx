@@ -1,3 +1,4 @@
+import { isWeb } from '../platform'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Game } from '@shared/types'
 import { Cover } from '../components/GameArt'
@@ -51,15 +52,16 @@ function GameInfo({ game }: { game: Game }) {
   const facts = [game.platform === 'switch' ? 'Nintendo Switch' : null, game.metadata?.genres.slice(0, 2).join(' · '), releaseYear(game)].filter(Boolean)
 
   return (
-    <div key={game.id} className="flex max-w-[560px] flex-col gap-5 motion-safe:animate-[rise-in_450ms_cubic-bezier(.2,.8,.2,1)_both]">
+    <div key={game.id} className="flex max-w-[560px] flex-col gap-3 sm:gap-5 motion-safe:animate-[rise-in_450ms_cubic-bezier(.2,.8,.2,1)_both]">
       {logo ? (
-        <img src={logo} alt={game.title} className="max-h-36 max-w-[460px] object-contain object-left drop-shadow-[0_6px_24px_rgba(0,0,0,0.8)]" />
+        <img src={logo} alt={game.title} className="max-h-20 max-w-[min(460px,75vw)] object-contain sm:max-h-36 object-left drop-shadow-[0_6px_24px_rgba(0,0,0,0.8)]" />
       ) : (
-        <h1 className="font-display text-6xl font-semibold uppercase leading-[0.95] tracking-tight text-white drop-shadow-[0_4px_20px_rgba(0,0,0,0.6)]">{game.title}</h1>
+        <h1 className="font-display text-4xl font-semibold sm:text-6xl uppercase leading-[0.95] tracking-tight text-white drop-shadow-[0_4px_20px_rgba(0,0,0,0.6)]">{game.title}</h1>
       )}
       {facts.length > 0 && <p className="font-display text-sm uppercase tracking-[0.18em] text-white/60">{facts.join('   /   ')}</p>}
-      {game.metadata?.shortDescription && <p className="line-clamp-2 text-[15px] leading-relaxed text-white/80">{game.metadata.shortDescription}</p>}
-      <div className="flex items-center gap-3">
+      {game.metadata?.shortDescription && <p className="line-clamp-2 text-[15px] leading-relaxed text-white/80 [@media(max-height:640px)]:hidden">{game.metadata.shortDescription}</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        {!isWeb() && (
         <button
           type="button"
           disabled={running || game.launch === null}
@@ -73,6 +75,7 @@ function GameInfo({ game }: { game: Game }) {
           </span>
           {running ? 'Playing' : game.lastPlayedAt ? 'Resume' : 'Play'}
         </button>
+        )}
         <button
           type="button"
           onClick={() => select(game.id)}
@@ -86,7 +89,7 @@ function GameInfo({ game }: { game: Game }) {
             <circle cx="19" cy="12" r="1" />
           </svg>
         </button>
-        <div className="ml-4 flex gap-6 text-white/70">
+        <div className="flex gap-6 text-white/70 sm:ml-4">
           <div>
             <div className="font-display text-xl text-white">{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '0 h'}</div>
             <div className="text-xs uppercase tracking-widest">Played</div>
@@ -189,12 +192,14 @@ export function CinemaHome() {
     <div className="relative h-full overflow-hidden">
       <Backdrop game={shown ?? focused} />
 
-      <div className="absolute left-14 top-[20%] z-10">
+      {/* The game's details take the space left above the shelf, so the two never overlap on short screens. */}
+      <div className="relative z-10 flex h-full flex-col">
+      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden px-5 pb-2 pt-[88px] sm:px-14">
         <GameInfo game={shown ?? focused} />
       </div>
 
-      <div className="absolute inset-x-0 bottom-0 z-10 pb-9">
-        <div className="mb-3 flex items-center gap-6 px-14">
+      <div className="shrink-0 pb-5 sm:pb-9">
+        <div className="mb-1 flex items-center gap-4 px-5 sm:mb-3 sm:gap-6 sm:px-14">
           {SHELVES.map((item) => (
             <button
               key={item.id}
@@ -214,12 +219,12 @@ export function CinemaHome() {
         </div>
 
         {list.length === 0 ? (
-          <p className="px-14 py-16 text-white/50">No favorites yet. Open a game and add it to your favorites.</p>
+          <p className="px-5 py-10 text-white/50 sm:px-14 sm:py-16">No favorites yet. Open a game and add it to your favorites.</p>
         ) : (
           <div
             key={shelf}
             ref={shelfRef}
-            className="no-scrollbar flex items-end gap-5 overflow-x-auto px-14 pb-4 pt-14 motion-safe:animate-[rise-in_350ms_ease-out_both]"
+            className="no-scrollbar flex items-end gap-3 overflow-x-auto px-5 pb-4 pt-8 sm:gap-5 sm:px-14 sm:pt-14 motion-safe:animate-[rise-in_350ms_ease-out_both]"
             role="listbox"
             aria-label="Games"
           >
@@ -242,7 +247,7 @@ export function CinemaHome() {
                   onClick={() => select(game.id)}
                   onDoubleClick={() => void playGame(game)}
                   // Every slot keeps its width; the focused cover grows with a transform, so nothing shifts under the mouse.
-                  className={`relative w-[140px] shrink-0 origin-bottom overflow-hidden rounded-lg transition-[transform,box-shadow,opacity] duration-200 ease-[cubic-bezier(.2,.8,.2,1)] focus-visible:outline-none ${
+                  className={`relative w-[96px] shrink-0 origin-bottom sm:w-[140px] overflow-hidden rounded-lg transition-[transform,box-shadow,opacity] duration-200 ease-[cubic-bezier(.2,.8,.2,1)] focus-visible:outline-none ${
                     active
                       ? 'z-10 scale-[1.22] opacity-100 shadow-[0_0_0_3px_var(--color-accent-bright),0_18px_50px_rgba(0,0,0,0.7),0_0_40px_color-mix(in_srgb,var(--color-accent-bright)_35%,transparent)]'
                       : 'opacity-75'
@@ -256,7 +261,8 @@ export function CinemaHome() {
             })}
           </div>
         )}
-        <p className="px-14 text-xs text-white/35">Hover or ← → to choose · wheel to scroll · click for details · Enter or double-click to play</p>
+        {!isWeb() && <p className="hidden px-14 text-xs text-white/35 md:block">Hover or ← → to choose · wheel to scroll · click for details · Enter or double-click to play</p>}
+      </div>
       </div>
     </div>
   )

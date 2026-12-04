@@ -19,7 +19,7 @@ function TopTabs() {
   }, [view])
 
   return (
-    <div className="relative flex items-center gap-1" role="tablist">
+    <div className="no-scrollbar relative flex min-w-0 items-center gap-1 overflow-x-auto" role="tablist">
       {tabs.map((item) => (
         <button
           key={item.view}
@@ -30,7 +30,7 @@ function TopTabs() {
           role="tab"
           aria-selected={view === item.view}
           onClick={() => setView(item.view)}
-          className={`px-4 py-2 font-display text-[15px] tracking-wide transition-colors duration-200 ${view === item.view ? 'text-ink' : 'text-ink/55 hover:text-ink'}`}
+          className={`shrink-0 whitespace-nowrap px-3 py-2 font-display text-[15px] tracking-wide sm:px-4 transition-colors duration-200 ${view === item.view ? 'text-ink' : 'text-ink/55 hover:text-ink'}`}
         >
           {item.label}
         </button>
@@ -51,15 +51,15 @@ export function CinemaShell() {
   return (
     <div className="relative h-full overflow-hidden bg-canvas">
       <header
-        className={`absolute inset-x-0 top-0 z-20 flex h-[72px] items-center gap-8 px-10 transition-colors duration-300 ${onHome ? 'bg-gradient-to-b from-black/70 to-transparent' : 'border-b border-line bg-canvas/90 backdrop-blur'}`}
+        className={`absolute inset-x-0 top-0 z-20 flex h-[72px] items-center gap-3 px-4 transition-colors sm:gap-8 sm:px-10 duration-300 ${onHome ? 'bg-gradient-to-b from-black/70 to-transparent' : 'border-b border-line bg-canvas/90 backdrop-blur'}`}
       >
-        <button type="button" onClick={() => setView('home')} className="flex items-center gap-2.5" aria-label="Home">
+        <button type="button" onClick={() => setView('home')} className="flex shrink-0 items-center gap-2.5" aria-label="Home">
           <OrusMark className="h-7 w-7" />
         </button>
         <TopTabs />
-        <div className="ml-auto flex items-center gap-5">
+        <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-5">
           <ScanStatus />
-          <Clock className="font-display text-lg text-ink/80" />
+          <Clock className="hidden font-display text-lg text-ink/80 lg:block" />
           <button
             type="button"
             onClick={() => setView('settings')}
@@ -81,8 +81,8 @@ export function CinemaShell() {
           </div>
         </div>
       ) : (
-        <main className="h-full overflow-y-auto px-12 pb-10 pt-[104px]">
-          <div className="-mx-12 -mt-8 mb-6">
+        <main className="h-full overflow-y-auto px-4 pb-10 pt-[96px] sm:px-8 lg:px-12 lg:pt-[104px]">
+          <div className="-mx-4 -mt-6 mb-6 sm:-mx-8 lg:-mx-12 lg:-mt-8">
             <ErrorBanner />
           </div>
           <SectionContent />

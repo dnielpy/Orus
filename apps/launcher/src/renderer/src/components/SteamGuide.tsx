@@ -19,7 +19,7 @@ function StepHeader({ number, title, active, done }: { number: number; title: st
 
 function Section({ children, show }: { children: ReactNode; show: boolean }) {
   if (!show) return null
-  return <div className="ml-11 motion-safe:animate-[fade-in_250ms_ease-out]">{children}</div>
+  return <div className="ml-0 sm:ml-11 motion-safe:animate-[fade-in_250ms_ease-out]">{children}</div>
 }
 
 /**
@@ -51,8 +51,8 @@ export function SteamGuide() {
   const linked = step !== 'link'
 
   return (
-    <div data-gamepad-scope="45" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" onClick={close}>
-      <div role="dialog" aria-modal="true" aria-label="Set up Steam" onClick={(event) => event.stopPropagation()} className="relative max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-xl bg-surface px-8 py-8 shadow-[0_30px_120px_rgba(0,0,0,0.6)]">
+    <div data-gamepad-scope="45" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6" onClick={close}>
+      <div role="dialog" aria-modal="true" aria-label="Set up Steam" onClick={(event) => event.stopPropagation()} className="relative max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-xl bg-surface px-5 py-6 sm:px-8 sm:py-8 shadow-[0_30px_120px_rgba(0,0,0,0.6)]">
         <button type="button" onClick={close} data-gamepad-back aria-label="Close" className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg hover:bg-black/70">
           ✕
         </button>

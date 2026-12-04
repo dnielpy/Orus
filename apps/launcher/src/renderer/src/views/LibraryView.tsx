@@ -46,13 +46,13 @@ export function LibraryView() {
     <div className="flex flex-col gap-6 pb-10">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="font-display text-3xl font-semibold">My library</h1>
-        <div className="flex items-center gap-3">
+        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search your games"
-            className="w-64 rounded-md border border-line bg-surface px-3 py-2 text-sm outline-none placeholder:text-muted/70 focus:border-accent-bright"
+            className="min-w-0 flex-1 rounded-md border sm:w-64 sm:flex-none border-line bg-surface px-3 py-2 text-sm outline-none placeholder:text-muted/70 focus:border-accent-bright"
           />
           <select
             value={sort}
@@ -69,13 +69,13 @@ export function LibraryView() {
         </div>
       </div>
 
-      <div className="flex gap-2">
+      <div className="no-scrollbar flex gap-2 overflow-x-auto">
         {FILTERS.filter((item) => item.id !== 'switch' || hasSwitch).map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setFilter(item.id)}
-            className={`rounded-full px-4 py-1.5 text-sm ${filter === item.id ? 'bg-ink text-canvas' : 'bg-surface text-muted hover:text-ink'}`}
+            className={`shrink-0 rounded-full px-4 py-1.5 text-sm ${filter === item.id ? 'bg-ink text-canvas' : 'bg-surface text-muted hover:text-ink'}`}
           >
             {item.label}
           </button>
@@ -85,7 +85,7 @@ export function LibraryView() {
       {visible.length === 0 ? (
         <p className="py-16 text-center text-muted">No games match this view.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-x-4 gap-y-6">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-x-3 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-4 gap-y-6">
           {visible.map((game) => (
             <GameTile key={game.id} game={game} showPlaytime={sort === 'played' || sort === 'playtime'} />
           ))}
