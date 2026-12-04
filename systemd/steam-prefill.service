@@ -1,0 +1,9 @@
+[Unit]
+Description=Steam Lancache Prefill (downloads the chosen games through the cache)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@REPO@/scripts/prefill.sh
+Nice=19
+IOSchedulingClass=idle

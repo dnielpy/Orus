@@ -1,0 +1,835 @@
+"""Steam's side of Game Center: what the steam-cache project leaves in CACHE_ROOT on the external disk, and the prefill.
+
+- The cache's size (du) against CACHE_DISK_SIZE, and the disk's free space.
+- Lancache's access.log, read as it grows: what the PCs got from the cache (HIT) or from the internet, and what the
+  prefill downloads through the cache, second by second, for its progress and speed. The prefill runs on the server
+  itself, so its requests come from Docker's gateway (172.16.0.0/12) or localhost; the PCs come from the LAN.
+- The prefill's logs (prefill-logs/<UTC start>_<mode>.log, written by scripts/prefill.sh): which game it is on, each
+  game's size ("Downloading 35.77 GiB from 85046 chunks"), when it finished, and the history of runs.
+- The library: a scan (prefill --all --no-download --debug) logs every owned game that needs downloading with its size,
+  and leaves each owned app's metadata in prefill-cache (named after its id), which gives the ids of the names.
+- Whether there is internet, from Home Net's latest check.
+
+The prefill runs as the systemd --user service steam-prefill: start() writes prefill-request.json (download some
+games, or scan) and starts it; stop() stops it. Which game runs when is the scheduler's (scheduler.py). Only uses the
+standard library.
+"""
+
+from __future__ import annotations
+
+import gzip
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import defaultdict
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+PROJECT = "steam-cache"
+SERVICE = "steam-prefill.service"
+CACHE_SIZE_SECONDS = 5 * 60
+# du over hundreds of thousands of cache files on a USB disk is slow
+DU_TIMEOUT = 15 * 60
+MAX_LOG_LINES = 2000
+HISTORY_RUNS = 30
+# The speed right now is what came in over the last seconds
+SPEED_WINDOW_SECONDS = 10
+# Kept second by second for the progress of a run, that long at most
+PREFILL_SECONDS_KEPT = 2 * 86400
+STATS_DAYS = 7
+# Home Net's latest check (every 30 seconds: router, Nano, provider, 1.1.1.1) says whether there is internet
+INTERNET_URL = os.environ.get("STEAM_INTERNET_URL", "http://localhost:3003/connection/latest")
+INTERNET_CACHE_SECONDS = 10
+# Home Net checks every 30 seconds: an older answer means it is not checking, and says nothing
+INTERNET_STALE_SECONDS = 120
+# What a scan's log says when the saved Steam login no longer works
+LOGIN_ERRORS = re.compile(
+    r"SteamLoginException|InvalidPassword|AccessDenied|Expired|Please enter your Steam|Steam account is required|"
+    r"Unable to retrieve user licenses",
+    re.IGNORECASE,
+)
+
+# Lancache's sizes are nginx's: k, m, g, t in powers of 1024
+UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+# The prefill's sizes: "146.89 GiB", "120.15 MiB" (and decimal ones, "12.34 GB")
+SIZE_UNITS = {
+    "B": 1,
+    "KB": 1000,
+    "MB": 1000**2,
+    "GB": 1000**3,
+    "TB": 1000**4,
+    "KiB": 1024,
+    "MiB": 1024**2,
+    "GiB": 1024**3,
+    "TiB": 1024**4,
+}
+
+# Lancache's "cachelog" format:
+# [steam] 192.168.20.50 / - - - [03/Dec/2026:21:00:00 -0500] "GET /depot/... HTTP/1.1" 200 1048576 "-" "Valve/Steam
+# HTTP Client 1.0" "HIT" "lancache.steamcontent.com" "-"
+ACCESS_LINE = re.compile(
+    r"^\[(?P<service>[^\]]*)\] (?P<client>\S+) .*?\[(?P<time>\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\] "
+    r"\"[^\"]*\" (?P<status>\d{3}) (?P<bytes>\d+) \"[^\"]*\" \"[^\"]*\" \"(?P<cache>[^\"]*)\""
+)
+ACCESS_TIME = "%d/%b/%Y:%H:%M:%S %z"
+PREFILL_NETWORKS = (ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("127.0.0.0/8"))
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+# The prefill's lines: "[4:24:26 PM] Starting Dota 2", wrapped at 80 columns as it writes to a file
+LOG_LINE = re.compile(r"^\[(?P<h>\d{1,2}):(?P<m>\d{2}):(?P<s>\d{2}) (?P<ampm>[AP]M)\] ?(?P<text>.*)$")
+# A line this long may have been wrapped (at a word, so shorter than 80): the next one goes on it unless it is a line
+# of its own (blank, indented or a rule)
+WRAP_MIN = 60
+STARTING = re.compile(r"^Starting (?P<name>.+?)(?P<none>\s+No depots to download\..*)?$")
+DOWNLOADING = re.compile(r"^Downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?i?B) from (?P<chunks>\d+) chunks")
+FINISHED = re.compile(r"^Finished downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?i?B) in ")
+FAILED = re.compile(r"^Unexpected download error : (?P<error>.*?)(?:\s+Skipping app\.\.\.)?$")
+# Chunks that still failed after the prefill's own retries: the game did not finish (the run may still end with 0)
+CHUNKS_FAILED = re.compile(r"^Download failed!\s*(?P<error>.*)$")
+# prefill-logs/2026-12-03_212321_download.log; the first runs had no seconds nor mode
+LOG_NAME = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2})_(?P<h>\d{2})(?P<m>\d{2})(?P<s>\d{2})?(?:_(?P<mode>download|scan))?\.log$"
+)
+# What a scan leaves in the prefill's temporary folder: literally "Debugging\AppInfo\AppInfo_570.txt"
+APP_INFO_NAME = re.compile(r"AppInfo_(?P<id>\d+)\.txt$")
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+class SteamError(Exception):
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def iso(when: datetime | None) -> str | None:
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if when else None
+
+
+def parse_size(value: str | None) -> int | None:
+    """500g -> bytes, as Lancache reads CACHE_DISK_SIZE."""
+    match = re.fullmatch(r"\s*(\d+)\s*([kmgt]?)b?\s*", (value or "").lower())
+    return int(match[1]) * UNITS[match[2]] if match else None
+
+
+def prefill_size(number: str, unit: str) -> int:
+    return round(float(number.replace(",", "")) * SIZE_UNITS[unit])
+
+
+def read_env(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        text = path.read_text()
+    except OSError:
+        return values
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip().strip("\"'")
+    return values
+
+
+def read_lines(path: Path) -> Iterator[str]:
+    opener = gzip.open if path.suffix == ".gz" else open
+    try:
+        with opener(path, "rt", errors="replace") as file:
+            yield from file
+    except OSError:
+        return
+
+
+def is_prefill_client(client: str) -> bool:
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return False
+    return any(address in network for network in PREFILL_NETWORKS)
+
+
+# --- The prefill's logs ---------------------------------------------------------------------------------------------
+
+
+def log_entries(text: str) -> Iterator[tuple[tuple[int, int, int] | None, str]]:
+    """The log's lines as (time of day or None, text), with the lines it wrapped at 80 columns joined again."""
+    entries: list[list[Any]] = []
+    # Whether the last physical line was long and belonged to a timed line, so the next may continue it
+    may_wrap = False
+    for raw in text.splitlines():
+        line = ANSI_RE.sub("", raw)
+        match = LOG_LINE.match(line)
+        if match:
+            hour = int(match["h"]) % 12 + (12 if match["ampm"] == "PM" else 0)
+            entries.append([(hour, int(match["m"]), int(match["s"])), match["text"]])
+            may_wrap = len(line) >= WRAP_MIN
+        elif may_wrap and line.strip() and not line[0].isspace() and not line.startswith(("─", "━")):
+            entries[-1][1] += line
+            may_wrap = len(line) >= WRAP_MIN
+        else:
+            entries.append([None, line])
+            may_wrap = False
+    for clock, line in entries:
+        yield clock, line.strip()
+
+
+def log_started(name: str) -> tuple[datetime, str] | None:
+    """When a run started (UTC) and its mode, from its log's name."""
+    match = LOG_NAME.match(name)
+    if not match:
+        return None
+    started = datetime.strptime(
+        f"{match['date']} {match['h']}:{match['m']}:{match['s'] or '00'}", "%Y-%m-%d %H:%M:%S"
+    ).replace(tzinfo=UTC)
+    return started, match["mode"] or "download"
+
+
+def parse_run(text: str, started: datetime) -> dict[str, Any]:
+    """What a run did, from its log: each game it got to, in order, with its size and how it ended."""
+    apps: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    complete = cancelled = False
+    errors: list[str] = []
+    last_time = started
+
+    def at(clock: tuple[int, int, int]) -> datetime:
+        when = started.replace(hour=clock[0], minute=clock[1], second=clock[2])
+        # The log has times of day only: past midnight they come before the start
+        while when < started - timedelta(hours=2):
+            when += timedelta(days=1)
+        return when
+
+    def close(result: str) -> None:
+        if current and current["result"] == "running":
+            current["result"] = result
+
+    for clock, line in log_entries(text):
+        when = at(clock) if clock else None
+        if when:
+            last_time = max(last_time, when)
+        if (match := STARTING.match(line)) and match["name"] != "login!":
+            close("listed")
+            current = {
+                "name": match["name"].strip(),
+                "started_at": when,
+                "finished_at": None,
+                "bytes": None,
+                "chunks": None,
+                "result": "no_depots" if match["none"] else "running",
+                "error": None,
+            }
+            apps.append(current)
+        elif current and (match := DOWNLOADING.match(line)):
+            current["bytes"] = prefill_size(match["size"], match["unit"])
+            current["chunks"] = int(match["chunks"])
+        elif current and (match := FINISHED.match(line)):
+            current["bytes"] = prefill_size(match["size"], match["unit"])
+            current["finished_at"] = when
+            current["result"] = "downloaded"
+        elif match := FAILED.match(line) or CHUNKS_FAILED.match(line):
+            if current and current["result"] == "running":
+                current["result"] = "failed"
+                current["error"] = match["error"]
+                current["finished_at"] = when
+        elif line.startswith("Prefill complete!"):
+            close("listed")
+            complete = True
+        elif line == "Cancelled":
+            cancelled = True
+        elif not complete and (
+            re.match(r"^(System\.|SteamKit2\.|SteamPrefill\.)\S*(Exception|Error)", line)
+            or line.startswith("No apps have been selected")
+        ):
+            # After "Prefill complete!" only the disconnection's noise comes
+            errors.append(line)
+    return {
+        "apps": apps,
+        "complete": complete,
+        "cancelled": cancelled,
+        "error": errors[0] if errors else None,
+        "last_time": last_time,
+    }
+
+
+def parse_app_info(text: str) -> dict[str, Any] | None:
+    """The id, name and type of an app from the metadata the prefill writes with --debug (Valve's KeyValues)."""
+    app_id = re.search(r'"appid"\s+"(\d+)"', text)
+    common = text.find('"common"')
+    if not app_id or common < 0:
+        return None
+    rest = text[common:]
+    name = re.search(r'"name"\s+"((?:[^"\\]|\\.)*)"', rest)
+    kind = re.search(r'"type"\s+"(\w+)"', rest)
+    if not name:
+        return None
+    return {"app_id": int(app_id[1]), "name": name[1].replace('\\"', '"'), "type": (kind[1].lower() if kind else None)}
+
+
+# --- Lancache's access.log ------------------------------------------------------------------------------------------
+
+
+class AccessLog:
+    """Lancache's access.log, read as it grows: the PCs' hits and misses minute by minute for 7 days, and the bytes the
+    prefill downloads second by second, for its progress and speed."""
+
+    def __init__(self, logs_dir: Path) -> None:
+        self.logs_dir = logs_dir
+        self.lock = threading.Lock()
+        self.inode: int | None = None
+        self.offset = 0
+        self.loaded = False
+        # Minute (epoch // 60) -> [hits, misses, hit_bytes, miss_bytes, prefill_bytes]
+        self.minutes: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
+        # Second -> bytes the prefill downloaded
+        self.prefill_seconds: dict[int, int] = defaultdict(int)
+
+    def add(self, line: str) -> None:
+        match = ACCESS_LINE.match(line)
+        if not match or match["cache"] == "-":
+            return  # Not a download: the heartbeat, or a request nginx did not cache
+        try:
+            when = int(datetime.strptime(match["time"], ACCESS_TIME).timestamp())
+        except ValueError:
+            return
+        size = int(match["bytes"])
+        bucket = self.minutes[when // 60]
+        if is_prefill_client(match["client"]):
+            bucket[4] += size
+            self.prefill_seconds[when] += size
+        elif match["cache"] == "HIT":
+            bucket[0] += 1
+            bucket[2] += size
+        else:
+            bucket[1] += 1
+            bucket[3] += size
+
+    def update(self, now: float | None = None) -> bool:
+        """Reads what was added since the last time; the first time also the rotated logs of the last 7 days."""
+        now = time.time() if now is None else now
+        path = self.logs_dir / "access.log"
+        with self.lock:
+            if not self.loaded:
+                self.loaded = True
+                week_ago = now - STATS_DAYS * 86400
+                rotated = [
+                    p for p in self.logs_dir.glob("access.log.*") if p.is_file() and p.stat().st_mtime >= week_ago
+                ]
+                for old in sorted(rotated, key=lambda p: p.stat().st_mtime):
+                    for line in read_lines(old):
+                        self.add(line)
+            try:
+                stat = path.stat()
+            except OSError:
+                return False
+            if stat.st_ino != self.inode or stat.st_size < self.offset:
+                # Rotated or truncated: from its start
+                self.inode = stat.st_ino
+                self.offset = 0
+            if stat.st_size > self.offset:
+                with open(path, "rb") as file:
+                    file.seek(self.offset)
+                    data = file.read()
+                end = data.rfind(b"\n") + 1  # Only whole lines: the last one may still be being written
+                for line in data[:end].decode(errors="replace").splitlines():
+                    self.add(line)
+                self.offset += end
+            self._prune(now)
+            return True
+
+    def _prune(self, now: float) -> None:
+        oldest_minute = int(now - STATS_DAYS * 86400) // 60
+        for minute in [m for m in self.minutes if m < oldest_minute]:
+            del self.minutes[minute]
+        oldest_second = int(now - PREFILL_SECONDS_KEPT)
+        if self.prefill_seconds and min(self.prefill_seconds) < oldest_second:
+            for second in [s for s in self.prefill_seconds if s < oldest_second]:
+                del self.prefill_seconds[second]
+
+    def prefill_bytes(self, since: float, until: float | None = None) -> int:
+        with self.lock:
+            return sum(
+                size
+                for second, size in self.prefill_seconds.items()
+                if second >= since and (until is None or second < until)
+            )
+
+    def totals(self, now: float) -> dict[str, dict[str, int]]:
+        windows = {"last_24h": now - 86400, "last_7d": now - STATS_DAYS * 86400}
+        result = {}
+        with self.lock:
+            for name, since in windows.items():
+                first = int(since) // 60
+                sums = [0, 0, 0, 0, 0]
+                for minute, bucket in self.minutes.items():
+                    if minute >= first:
+                        for i, value in enumerate(bucket):
+                            sums[i] += value
+                result[name] = {
+                    "hits": sums[0],
+                    "misses": sums[1],
+                    "hit_bytes": sums[2],
+                    "miss_bytes": sums[3],
+                    "prefill_bytes": sums[4],
+                }
+        return result
+
+
+# --- The project ----------------------------------------------------------------------------------------------------
+
+
+class Steam:
+    """The steam-cache project in `path`; `run` and `containers` are the agent's (a command, and a project's status)."""
+
+    def __init__(self, path: Path, run: Runner, containers: Callable[[str], dict[str, Any]]) -> None:
+        self.path = path
+        self.run = run
+        self.containers = containers
+        self._lock = threading.Lock()
+        self._size: tuple[float, int | None] | None = None
+        self._measuring = False
+        self._access: AccessLog | None = None
+        # Parsed logs and app metadata, by file, while they do not change
+        self._runs: dict[str, tuple[tuple[float, int], dict[str, Any]]] = {}
+        self._infos: tuple[float, dict[int, dict[str, Any]]] | None = None
+        self._internet: tuple[float, dict[str, Any]] | None = None
+
+    # --- Settings ---------------------------------------------------------------------------------------------------
+
+    def require_installed(self) -> None:
+        if not (self.path / "docker-compose.prod.yml").is_file():
+            raise SteamError(404, f"{PROJECT} is not installed in {self.path.parent}")
+
+    def env(self) -> dict[str, str]:
+        return read_env(self.path / ".env.production")
+
+    def cache_root(self) -> Path:
+        self.require_installed()
+        root = self.env().get("CACHE_ROOT")
+        if not root:
+            raise SteamError(409, f"Set CACHE_ROOT in {self.path / '.env.production'}")
+        return Path(root)
+
+    def access(self, root: Path) -> AccessLog:
+        with self._lock:
+            if self._access is None or self._access.logs_dir != root / "logs":
+                self._access = AccessLog(root / "logs")
+            return self._access
+
+    # --- Status -----------------------------------------------------------------------------------------------------
+
+    def cache_size(self, cache_dir: Path) -> tuple[int | None, bool]:
+        """The cache's size in bytes, measured at most every 5 minutes in the background; and whether it is measuring."""
+        now = time.monotonic()
+        with self._lock:
+            stale = self._size is None or now - self._size[0] >= CACHE_SIZE_SECONDS
+            if stale and not self._measuring:
+                self._measuring = True
+                threading.Thread(target=self._measure, args=(cache_dir,), daemon=True).start()
+            return (self._size[1] if self._size else None), self._measuring
+
+    def _measure(self, cache_dir: Path) -> None:
+        size = None
+        try:
+            result = self.run(["du", "-sb", str(cache_dir)], timeout=DU_TIMEOUT)
+            first = (result.stdout.split() or [""])[0]
+            # du exits 1 when a file vanished while it counted (the cache removing old files); the total still holds
+            size = int(first) if first.isdigit() else None
+        finally:
+            with self._lock:
+                self._size = (time.monotonic(), size)
+                self._measuring = False
+
+    def systemctl_show(self, unit: str, prop: str) -> str:
+        result = self.run(["systemctl", "--user", "show", unit, "-p", prop, "--value"], timeout=10)
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    def running(self) -> bool:
+        return self.systemctl_show(SERVICE, "ActiveState") in ("active", "activating", "deactivating", "reloading")
+
+    def last_status(self, root: Path) -> dict[str, Any] | None:
+        try:
+            return json.loads((root / "prefill-status.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def status(self) -> dict[str, Any]:
+        root = self.cache_root()
+        env = self.env()
+        size, measuring = self.cache_size(root / "cache")
+        try:
+            usage = shutil.disk_usage(root)
+            disk = {"total": usage.total, "used": usage.used, "free": usage.free}
+        except OSError:
+            disk = None
+        running = self.running()
+        last = self.last_status(root)
+        config = root / "prefill-config"
+        return {
+            "cache_root": str(root),
+            "cache_bytes": size,
+            "measuring": measuring,
+            "limit_bytes": parse_size(env.get("CACHE_DISK_SIZE", "500g")),
+            "min_free_bytes": parse_size(env.get("MIN_FREE_DISK", "20g")),
+            "disk": disk,
+            "prefill": {
+                "running": running,
+                "last": last,
+                "logged_in": (config / "account.config").is_file(),
+                "has_selection": bool(self.selection(root)),
+                "progress": self.progress(root, last) if running and last and last.get("finished_at") is None else None,
+            },
+            "service": self.containers(str(self.path)),
+        }
+
+    # --- The chosen games -------------------------------------------------------------------------------------------
+
+    def selection(self, root: Path) -> list[int]:
+        config = root / "prefill-config"
+        # While a run for some games swapped them in, the chosen games wait in the saved file
+        for name in ("selectedAppsToPrefill.saved.json", "selectedAppsToPrefill.json"):
+            try:
+                ids = json.loads((config / name).read_text())
+            except (OSError, ValueError):
+                continue
+            return [int(i) for i in ids if isinstance(i, int) or str(i).isdigit()]
+        return []
+
+    def set_selection(self, app_ids: list[int]) -> dict[str, Any]:
+        root = self.cache_root()
+        config = root / "prefill-config"
+        if (config / "selectedAppsToPrefill.saved.json").exists():
+            raise SteamError(409, "A download of some games is running: change the chosen games when it ends")
+        if not config.is_dir():
+            raise SteamError(409, f"{config} does not exist: run the steam-cache project's update.sh")
+        ids = sorted(set(app_ids))
+        # The folder is this user's, the file the prefill container's: replaced, not written over
+        tmp = config / "selectedAppsToPrefill.json.tmp"
+        tmp.write_text(json.dumps(ids))
+        os.replace(tmp, config / "selectedAppsToPrefill.json")
+        return {"app_ids": ids}
+
+    # --- Runs -------------------------------------------------------------------------------------------------------
+
+    def start(self, mode: str = "download", app_ids: list[int] | None = None) -> dict[str, Any]:
+        root = self.cache_root()
+        if not (root / "prefill-config" / "account.config").is_file():
+            raise SteamError(409, "Steam is not logged in yet: run select-apps on the server first (README)")
+        if self.running():
+            raise SteamError(409, "The prefill is already running")
+        if mode == "download" and not app_ids:
+            raise SteamError(409, "Which games to download")
+        request: dict[str, Any] = {"mode": mode}
+        if app_ids:
+            request["app_ids"] = sorted(set(app_ids))
+        (root / "prefill-request.json").write_text(json.dumps(request))
+        result = self.run(["systemctl", "--user", "start", "--no-block", SERVICE], timeout=15)
+        if result.returncode != 0:
+            (root / "prefill-request.json").unlink(missing_ok=True)
+            raise SteamError(502, (result.stderr.strip().splitlines() or ["systemctl start failed"])[0])
+        return {"status": "started"}
+
+    def stop(self) -> None:
+        """Stops the running prefill; prefill.sh ends its run as cancelled and removes its container."""
+        result = self.run(["systemctl", "--user", "stop", "--no-block", SERVICE], timeout=15)
+        if result.returncode != 0:
+            raise SteamError(502, (result.stderr.strip().splitlines() or ["systemctl stop failed"])[0])
+
+    def log_files(self, root: Path) -> list[Path]:
+        logs_dir = root / "prefill-logs"
+        return sorted(logs_dir.glob("*.log"), key=lambda p: p.name) if logs_dir.is_dir() else []
+
+    def parsed(self, path: Path) -> dict[str, Any] | None:
+        """A run's log, parsed once while it does not change."""
+        started = log_started(path.name)
+        if not started:
+            return None
+        try:
+            stat = path.stat()
+            key = (stat.st_mtime, stat.st_size)
+            cached = self._runs.get(str(path))
+            if cached and cached[0] == key:
+                return cached[1]
+            run = parse_run(path.read_text(errors="replace"), started[0])
+        except OSError:
+            return None
+        run.update(file=path.name, path=str(path), started_at=started[0], mode=started[1])
+        self._runs[str(path)] = (key, run)
+        return run
+
+    def runs(self, root: Path) -> list[dict[str, Any]]:
+        return [run for path in self.log_files(root) if (run := self.parsed(path))]
+
+    def prefill_log(self, lines: int) -> dict[str, Any]:
+        logs = self.log_files(self.cache_root())
+        if not logs:
+            return {"file": None, "lines": [], "total_lines": 0}
+        latest = logs[-1]
+        try:
+            text = latest.read_text(errors="replace")
+        except OSError as err:
+            raise SteamError(502, f"Could not read {latest.name}: {err}") from err
+        all_lines = [ANSI_RE.sub("", line) for line in text.splitlines()]
+        count = max(1, min(lines, MAX_LOG_LINES))
+        return {"file": latest.name, "lines": all_lines[-count:], "total_lines": len(all_lines)}
+
+    def history(self) -> dict[str, Any]:
+        root = self.cache_root()
+        runs = self.runs(root)
+        last = self.last_status(root)
+        running = self.running()
+        items = []
+        for run in reversed(runs[-HISTORY_RUNS:]):
+            is_last = bool(last) and Path(str(last.get("log_file", ""))).name == run["file"]
+            if is_last and running and last.get("finished_at") is None:
+                result = "running"
+            elif run["cancelled"] or (is_last and last.get("cancelled")):
+                result = "cancelled"
+            elif is_last and last.get("exit_code") not in (None, 0):
+                result = "failed"
+            elif run["complete"]:
+                result = "failed" if any(app["result"] == "failed" for app in run["apps"]) else "ok"
+            else:
+                result = "failed"
+            finished = run["last_time"] if result != "running" else None
+            items.append(
+                {
+                    "file": run["file"],
+                    "mode": run["mode"],
+                    "started_at": iso(run["started_at"]),
+                    "finished_at": iso(finished),
+                    "duration_seconds": int((finished - run["started_at"]).total_seconds()) if finished else None,
+                    "result": result,
+                    "error": run["error"],
+                    "apps": [
+                        {
+                            "name": app["name"],
+                            "bytes": app["bytes"],
+                            "result": app["result"],
+                            "error": app["error"],
+                            "duration_seconds": int((app["finished_at"] - app["started_at"]).total_seconds())
+                            if app["finished_at"] and app["started_at"]
+                            else None,
+                        }
+                        for app in run["apps"]
+                    ],
+                }
+            )
+        return {"runs": items}
+
+    # --- Progress ---------------------------------------------------------------------------------------------------
+
+    def progress(
+        self, root: Path, last: dict[str, Any], carried: dict[str, int] | None = None
+    ) -> dict[str, Any] | None:
+        """The running run: the game it is on with its share downloaded, the ones after it, and the speed.
+
+        Each game's size is the prefill's own ("Downloading 35.77 GiB from 85046 chunks"); what it has downloaded of it
+        is what Lancache logged for the prefill's requests since the game started. The speed is those bytes over the
+        last 10 seconds, and on average since the game started."""
+        carried = carried or {}
+        log_name = Path(str(last.get("log_file", ""))).name
+        path = root / "prefill-logs" / log_name
+        run = self.parsed(path) if path.is_file() else None
+        mode = last.get("mode", "download")
+        if run is None:
+            return {"mode": mode, "phase": "starting", "current": None, "done": [], "queue": [], "speed": None}
+        now = time.time()
+        access = self.access(root)
+        access.update(now)
+        infos = self.app_infos(root)
+        names_by_id = {app_id: info["name"] for app_id, info in infos.items()}
+
+        apps = run["apps"]
+        current = next((app for app in reversed(apps) if app["result"] == "running"), None)
+        done = [
+            {"name": app["name"], "bytes": app["bytes"], "result": app["result"]}
+            for app in apps
+            if app is not current and app["result"] != "running"
+        ]
+        # The prefill goes through the games by name; the ones not reached yet are the queue
+        seen = {app["name"] for app in apps}
+        wanted = last.get("app_ids") or self.selection(root)
+        # ...and those before the last one it started were up to date: it skips them without a line
+        reached = apps[-1]["name"].lower() if apps else ""
+        queue = sorted(
+            (
+                name
+                for app_id in wanted
+                if (name := names_by_id.get(app_id)) and name not in seen and name.lower() > reached
+            ),
+            key=str.lower,
+        )
+        body: dict[str, Any] = {
+            "mode": mode,
+            "phase": "scanning" if mode == "scan" else ("downloading" if current else "preparing"),
+            "current": None,
+            "done": done,
+            "queue": [] if mode == "scan" else queue,
+            "speed": None,
+        }
+        if mode == "scan" or not current or not current["started_at"]:
+            return body
+        since = current["started_at"].timestamp()
+        # A resumed game starts again from its first chunk, which the cache serves at once: it shows at least what the
+        # earlier attempts had reached, so it does not go back to 0
+        downloaded = max(access.prefill_bytes(since), int(carried.get(current["name"], 0)))
+        total = current["bytes"]
+        elapsed = max(1.0, now - since)
+        now_bps = access.prefill_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
+        average_bps = downloaded / elapsed
+        remaining = max(0, total - downloaded) if total else None
+        rate = now_bps or average_bps
+        body["current"] = {
+            "name": current["name"],
+            "app_id": next((i for i, n in names_by_id.items() if n == current["name"]), None),
+            "started_at": iso(current["started_at"]),
+            "total_bytes": total,
+            "downloaded_bytes": min(downloaded, total) if total else downloaded,
+            "percent": round(min(100.0, downloaded / total * 100), 1) if total else None,
+            "chunks": current["chunks"],
+        }
+        body["speed"] = {
+            "now_bytes_per_second": round(now_bps),
+            "average_bytes_per_second": round(average_bps),
+            "eta_seconds": round(remaining / rate) if remaining is not None and rate > 0 else None,
+        }
+        return body
+
+    # --- Library ----------------------------------------------------------------------------------------------------
+
+    def app_infos(self, root: Path) -> dict[int, dict[str, Any]]:
+        """Each owned app's id, name and type, from the metadata the last scan left, read again when it changes."""
+        folder = root / "prefill-cache" / "SteamPrefill" / "v1"
+        try:
+            mtime = folder.stat().st_mtime
+        except OSError:
+            return {}
+        if self._infos and self._infos[0] == mtime:
+            return self._infos[1]
+        infos: dict[int, dict[str, Any]] = {}
+        for path in folder.iterdir():
+            if not APP_INFO_NAME.search(path.name):
+                continue
+            try:
+                info = parse_app_info(path.read_text(errors="replace"))
+            except OSError:
+                continue
+            if info:
+                infos[info["app_id"]] = info
+        self._infos = (mtime, infos)
+        return infos
+
+    def library(self) -> dict[str, Any]:
+        """Every owned game the prefill can download, with whether it is chosen, its size, whether the cache has its
+        latest version and when it was last downloaded.
+
+        The games and their sizes come from the last scan, which lists the ones with something to download; the ones
+        it skips were downloaded before and are up to date, and their size comes from that download."""
+        root = self.cache_root()
+        runs = self.runs(root)
+        infos = self.app_infos(root)
+        ids_by_name = {info["name"]: app_id for app_id, info in infos.items()}
+        selected = set(self.selection(root))
+        scans = [run for run in runs if run["mode"] == "scan" and run["complete"]]
+        scan = scans[-1] if scans else None
+        running = self.running()
+        last = self.last_status(root) or {}
+
+        games: dict[str, dict[str, Any]] = {}
+
+        def game(name: str) -> dict[str, Any]:
+            return games.setdefault(
+                name,
+                {
+                    "app_id": ids_by_name.get(name),
+                    "name": name,
+                    "bytes": None,
+                    "state": "unknown",
+                    "last_downloaded_at": None,
+                    "_downloaded": None,
+                    "_unavailable": False,
+                },
+            )
+
+        for run in runs:
+            for app in run["apps"]:
+                entry = game(app["name"])
+                if app["bytes"]:
+                    entry["bytes"] = app["bytes"]
+                if app["result"] == "no_depots":
+                    entry["_unavailable"] = True
+                if run["mode"] == "download" and app["result"] == "downloaded":
+                    entry["_downloaded"] = app["finished_at"]
+        scanned = {app["name"]: app for app in scan["apps"]} if scan else {}
+        for entry in games.values():
+            downloaded = entry.pop("_downloaded")
+            unavailable = entry.pop("_unavailable")
+            entry["last_downloaded_at"] = iso(downloaded)
+            listed = scanned.get(entry["name"])
+            if listed and listed["result"] == "no_depots" or (not scan and unavailable):
+                entry["state"] = "unavailable"
+            elif listed:
+                fresh = downloaded and downloaded >= scan["started_at"]
+                entry["state"] = "up_to_date" if fresh else "needs_download"
+            elif scan or downloaded:
+                # Skipped by the scan (nothing to download), or downloaded and not scanned since
+                entry["state"] = "up_to_date" if scan else "downloaded"
+        # Chosen games no run has got to yet
+        for app_id in selected:
+            if not any(entry["app_id"] == app_id for entry in games.values()):
+                name = infos.get(app_id, {}).get("name") or f"App {app_id}"
+                game(name)["app_id"] = app_id
+                games[name].pop("_downloaded", None)
+                games[name].pop("_unavailable", None)
+        for entry in games.values():
+            entry["selected"] = entry["app_id"] in selected
+        apps = sorted(games.values(), key=lambda entry: entry["name"].lower())
+        return {
+            "scanned_at": iso(scan["started_at"]) if scan else None,
+            "scanning": running and last.get("mode") == "scan" and last.get("finished_at") is None,
+            "apps": apps,
+            "selected_ids": sorted(selected),
+            "selected_bytes": sum(entry["bytes"] or 0 for entry in apps if entry["selected"]),
+        }
+
+    # --- Internet -----------------------------------------------------------------------------------------------------
+
+    def internet(self, now: float | None = None) -> dict[str, Any]:
+        """Whether there is internet, from Home Net's latest check: online true or false, or None when Home Net does not
+        answer or has not checked lately (then nothing waits for it: retries go on with their delays)."""
+        now = time.time() if now is None else now
+        if self._internet and now - self._internet[0] < INTERNET_CACHE_SECONDS:
+            return self._internet[1]
+        answer: dict[str, Any] = {"online": None, "checked_at": None, "break_at": None}
+        try:
+            with urllib.request.urlopen(INTERNET_URL, timeout=5) as response:
+                body = json.loads(response.read())
+            checked = body.get("checked_at") if body else None
+            if checked:
+                at = datetime.fromisoformat(checked)
+                answer["checked_at"] = iso(at)
+                if now - at.timestamp() <= INTERNET_STALE_SECONDS:
+                    answer["online"] = bool(body.get("online"))
+                    answer["break_at"] = body.get("break_at")
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
+        self._internet = (now, answer)
+        return answer
+
+    # --- Cache hits -------------------------------------------------------------------------------------------------
+
+    def cache_stats(self) -> dict[str, Any]:
+        root = self.cache_root()
+        access = self.access(root)
+        found = access.update()
+        totals = access.totals(time.time())
+        return {**totals, "log_found": found}

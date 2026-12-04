@@ -1,0 +1,13 @@
+[Unit]
+Description=Game Center engine (Steam cache queues and API on :3031)
+After=network-online.target
+
+[Service]
+# ENGINE_ACTIVE (true by default) and the rest come from the project's .env.production
+EnvironmentFile=-@REPO@/.env.production
+ExecStart=/usr/bin/python3 @REPO@/apps/engine/engine.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

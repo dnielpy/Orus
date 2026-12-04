@@ -1,0 +1,68 @@
+name: orus
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # Lancache: caches what Steam downloads, so a game is downloaded from the internet only once and then served from
+  # the external disk to every PC on the network. Steam uses it when lancache.steamcontent.com resolves to this server
+  # (README: the line in the Windows hosts file).
+  lancache:
+    image: lancachenet/monolithic:latest
+    restart: unless-stopped
+    environment:
+      # Variables: https://lancache.net/docs/containers/monolithic/variables/
+      CACHE_DISK_SIZE: ${CACHE_DISK_SIZE:-500g}
+      MIN_FREE_DISK: ${MIN_FREE_DISK:-20g}
+      # 250m of index per TB of cache
+      CACHE_INDEX_SIZE: 250m
+      CACHE_MAX_AGE: 3650d
+      TZ: ${TZ:-America/Havana}
+    volumes:
+      # On the external disk. With the disk unmounted the container fails to start instead of filling the system disk.
+      - type: bind
+        source: ${CACHE_ROOT:?Set CACHE_ROOT to the folder on the external disk for the cache}/cache
+        target: /data/cache
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CACHE_ROOT}/logs
+        target: /data/logs
+        bind:
+          create_host_path: false
+    ports:
+      - "80:80"
+      - "443:443"
+    logging: *logging
+
+  # Steam Lancache Prefill: downloads the chosen games through the cache when it is started by hand (scripts/prefill.sh,
+  # from the dashboard's button or a terminal), so they are already cached when a PC installs or updates them. Only runs with
+  # `run`: the profile keeps `up -d` from starting it.
+  prefill:
+    image: tpill90/steam-lancache-prefill:v3.7.2
+    profiles: ["prefill"]
+    # Finds the cache at localhost: this server does not resolve lancache.steamcontent.com to itself
+    network_mode: host
+    stdin_open: true
+    tty: true
+    environment:
+      # Its log's times have no zone: in UTC, as the log's file name, the dashboard reads them right
+      TZ: UTC
+      # The prefill's temporary data (manifests, and the library scan's app metadata) in /Cache, kept between runs
+      XDG_CACHE_HOME: /Cache
+    volumes:
+      # The Steam login and the chosen games (selectedAppsToPrefill.json)
+      - type: bind
+        source: ${CACHE_ROOT}/prefill-config
+        target: /Config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CACHE_ROOT}/prefill-cache
+        target: /Cache
+        bind:
+          create_host_path: false
+    logging: *logging
