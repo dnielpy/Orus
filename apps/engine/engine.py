@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from login import Login, LoginError
 from scheduler import KINDS, Scheduler
 from steam import Steam, SteamError
 
@@ -32,6 +33,8 @@ ACTIVE = os.environ.get("ENGINE_ACTIVE", "true").lower() not in ("0", "false", "
 PROJECT = Path(os.environ.get("STEAM_CACHE_PROJECT") or Path(__file__).resolve().parents[2])
 TICK_SECONDS = 5
 LANCACHE = "orus-lancache-1"
+# Orus's api sends it with every request when set: the engine listens on the network the containers reach it by
+TOKEN = os.environ.get("ENGINE_TOKEN", "")
 
 
 def run(args: list[str], cwd: str | None = None, timeout: float = 30, env: dict[str, str] | None = None):
@@ -68,6 +71,17 @@ def lancache(path: str) -> dict[str, Any]:
 
 STEAM = Steam(PROJECT, run, lancache)
 SCHEDULER = Scheduler(STEAM, active=ACTIVE)
+
+
+def login_command() -> list[str]:
+    # select-apps status only logs in and lists the chosen games: what is left once it ends is the saved login
+    return [
+        "docker", "compose", "-f", "docker-compose.prod.yml", "--env-file", ".env.production", "--profile", "prefill",
+        "run", "--rm", "--name", "orus-prefill-login", "prefill", "select-apps", "status", "--no-ansi",
+    ]
+
+
+LOGIN = Login(login_command, lambda: STEAM.cache_root() / "prefill-config" / "account.config", cwd=PROJECT)
 
 # The covers Steam's CDN has for each game: tall for the grid, wide as fallbacks and for the hero
 CDN = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps"
@@ -211,6 +225,45 @@ def _settings(query, body):
     return SCHEDULER.set_settings(auto, interval)
 
 
+@route("GET", "/login")
+def _login(query, body):
+    return LOGIN.status()
+
+
+@route("POST", "/login")
+def _login_start(query, body):
+    username, password = body.get("username"), body.get("password")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise SteamError(400, "username and password are text")
+    return LOGIN.start(username, password)
+
+
+@route("POST", "/login/code")
+def _login_code(query, body):
+    code = body.get("code")
+    if not isinstance(code, str):
+        raise SteamError(400, "code is text")
+    return LOGIN.code(code)
+
+
+@route("POST", "/login/answer")
+def _login_answer(query, body):
+    text = body.get("text")
+    if not isinstance(text, str):
+        raise SteamError(400, "text is text")
+    return LOGIN.send(text)
+
+
+@route("POST", "/login/cancel")
+def _login_cancel(query, body):
+    return LOGIN.cancel()
+
+
+@route("DELETE", "/login")
+def _logout(query, body):
+    return LOGIN.logout()
+
+
 @route("GET", "/log")
 def _log(query, body):
     lines = (query.get("lines") or ["200"])[0]
@@ -223,16 +276,22 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         url = urlparse(self.path)
         status_code, body = 404, {"detail": "Not Found"}
+        if TOKEN and self.headers.get("X-Engine-Token") != TOKEN and url.path != "/health":
+            self._send(401, {"detail": "Unauthorized"})
+            return
         for route_method, pattern, handler in ROUTES:
             match = pattern.match(url.path)
             if match and route_method == method:
                 try:
                     status_code, body = 200, handler(parse_qs(url.query), body_of(self), **match.groupdict())
-                except SteamError as err:
+                except (SteamError, LoginError) as err:
                     status_code, body = err.status, {"detail": err.detail}
                 except Exception as err:  # noqa: BLE001 - the page shows it instead of a dropped connection
                     status_code, body = 500, {"detail": f"{type(err).__name__}: {err}"}
                 break
+        self._send(status_code, body)
+
+    def _send(self, status_code: int, body: Any) -> None:
         data = json.dumps(body).encode()
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
