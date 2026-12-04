@@ -1,4 +1,4 @@
-"""Game Center's scheduler: two queues and one worker that runs the prefill for one game at a time.
+"""Orus's Steam scheduler: two queues and one worker that runs the prefill for one game at a time.
 
 - Updates (of the games already in the cache) go first: one arriving while a game downloads interrupts it at once,
   unless that game's time left is under 15 minutes (then it finishes first). An interrupted game goes back to the head

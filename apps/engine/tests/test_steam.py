@@ -89,13 +89,13 @@ class FakeRun:
         return subprocess.CompletedProcess(args, 0, "", "")
 
 
-RUNNING = {"systemctl --user show steam-prefill.service -p ActiveState": (0, "active\n")}
-STOPPED = {"systemctl --user show steam-prefill.service -p ActiveState": (0, "inactive\n")}
+RUNNING = {"systemctl --user show orus-prefill.service -p ActiveState": (0, "active\n")}
+STOPPED = {"systemctl --user show orus-prefill.service -p ActiveState": (0, "inactive\n")}
 
 
 @pytest.fixture
 def project(tmp_path) -> Path:
-    path = tmp_path / "home-server" / "steam-cache"
+    path = tmp_path / "home-server" / "orus"
     path.mkdir(parents=True)
     (path / "docker-compose.prod.yml").write_text("services: {}\n")
     root = tmp_path / "lancache"
@@ -392,7 +392,7 @@ def test_start_writes_the_request_and_starts_the_service(project) -> None:
     assert make(project, run).start("download", [440]) == {"status": "started"}
 
     assert json.loads((root_of(project) / "prefill-request.json").read_text()) == {"mode": "download", "app_ids": [440]}
-    assert run.calls[-1] == ["systemctl", "--user", "start", "--no-block", "steam-prefill.service"]
+    assert run.calls[-1] == ["systemctl", "--user", "start", "--no-block", "orus-prefill.service"]
 
 
 def test_start_needs_login_games_and_no_run(project) -> None:
@@ -412,7 +412,7 @@ def test_start_needs_login_games_and_no_run(project) -> None:
 def test_stop(project) -> None:
     run = FakeRun(RUNNING)
     make(project, run).stop()
-    assert run.calls[-1] == ["systemctl", "--user", "stop", "--no-block", "steam-prefill.service"]
+    assert run.calls[-1] == ["systemctl", "--user", "stop", "--no-block", "orus-prefill.service"]
 
 
 def test_chunks_that_still_failed_fail_the_game() -> None:

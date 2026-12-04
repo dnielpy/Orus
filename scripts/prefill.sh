@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs Steam Lancache Prefill through the cache. Started by hand: from the dashboard (systemd/steam-prefill.service,
-# which the agent starts after writing $CACHE_ROOT/prefill-request.json) or with ./scripts/prefill.sh.
+# Runs Steam Lancache Prefill through the cache. Started by hand: from Orus's engine (systemd/orus-prefill.service,
+# which the engine starts after writing $CACHE_ROOT/prefill-request.json) or with ./scripts/prefill.sh.
 #
 # What it does comes from prefill-request.json, deleted when read; without one it downloads every chosen game:
 #   {"mode": "download"}                     every game in selectedAppsToPrefill.json
@@ -10,7 +10,7 @@
 #
 # Saves its output to $CACHE_ROOT/prefill-logs/YYYY-MM-DD_HHMMSS_<mode>.log (UTC) and writes $CACHE_ROOT/prefill-status.json,
 # which the dashboard reads: {"mode", "app_ids", "started_at", "finished_at", "exit_code", "cancelled", "log_file"}
-# (finished_at and exit_code are null while it runs). systemctl --user stop steam-prefill cancels it.
+# (finished_at and exit_code are null while it runs). systemctl --user stop orus-prefill cancels it.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -26,7 +26,7 @@ SELECTION="$CONFIG/selectedAppsToPrefill.json"
 SAVED_SELECTION="$CONFIG/selectedAppsToPrefill.saved.json"
 REQUEST="$CACHE_ROOT/prefill-request.json"
 STATUS="$CACHE_ROOT/prefill-status.json"
-JOB=steam-cache-prefill-job
+JOB=orus-prefill-job
 
 # Only one at a time: the dashboard and a run from the terminal may overlap
 exec 9>"$CACHE_ROOT/prefill.lock"

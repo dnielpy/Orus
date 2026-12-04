@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Game Center's engine: runs on the server itself, outside Docker, next to the steam-cache project it belongs to.
+"""Orus's Steam cache engine: runs on the server itself, outside Docker, from the Orus repo it belongs to.
 
-Follows the Steam cache (steam.py) and runs its two download queues (scheduler.py), and answers the Game Center web app
+Follows the Steam cache (steam.py) and runs its two download queues (scheduler.py), and answers Orus's api (and only it)
 over HTTP on ENGINE_PORT (3031). Only uses the standard library, so it runs with the python3 of the host, as the
-systemd --user service game-center-engine (scripts/install-service.sh).
+systemd --user service orus-engine (scripts/install-service.sh).
 
 ENGINE_ACTIVE=false keeps the queues still (the API answers, nothing starts): for while another scheduler runs the
 prefill.
@@ -28,10 +28,10 @@ from steam import Steam, SteamError
 
 PORT = int(os.environ.get("ENGINE_PORT", "3031"))
 ACTIVE = os.environ.get("ENGINE_ACTIVE", "true").lower() not in ("0", "false", "no")
-# The steam-cache project: this file is apps/engine/engine.py in it
+# The Orus repo: this file is apps/engine/engine.py in it
 PROJECT = Path(os.environ.get("STEAM_CACHE_PROJECT") or Path(__file__).resolve().parents[2])
 TICK_SECONDS = 5
-LANCACHE = "steam-cache-lancache-1"
+LANCACHE = "orus-lancache-1"
 
 
 def run(args: list[str], cwd: str | None = None, timeout: float = 30, env: dict[str, str] | None = None):
@@ -218,7 +218,7 @@ def _log(query, body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "game-center-engine"
+    server_version = "orus-engine"
 
     def _handle(self, method: str) -> None:
         url = urlparse(self.path)
@@ -270,7 +270,7 @@ def main() -> None:
     threading.Thread(target=worker, name="scheduler", daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
-    print(f"game-center-engine on :{PORT}, {PROJECT}, queues {'on' if ACTIVE else 'off'}", flush=True)
+    print(f"orus-engine on :{PORT}, {PROJECT}, queues {'on' if ACTIVE else 'off'}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

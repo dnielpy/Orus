@@ -1,4 +1,4 @@
-"""Steam's side of Game Center: what the steam-cache project leaves in CACHE_ROOT on the external disk, and the prefill.
+"""Steam's side of Orus: what the Orus project leaves in CACHE_ROOT on the external disk, and the prefill.
 
 - The cache's size (du) against CACHE_DISK_SIZE, and the disk's free space.
 - Lancache's access.log, read as it grows: what the PCs got from the cache (HIT) or from the internet, and what the
@@ -34,8 +34,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-PROJECT = "steam-cache"
-SERVICE = "steam-prefill.service"
+PROJECT = "orus"
+SERVICE = "orus-prefill.service"
 CACHE_SIZE_SECONDS = 5 * 60
 # du over hundreds of thousands of cache files on a USB disk is slow
 DU_TIMEOUT = 15 * 60
@@ -387,7 +387,7 @@ class AccessLog:
 
 
 class Steam:
-    """The steam-cache project in `path`; `run` and `containers` are the agent's (a command, and a project's status)."""
+    """The Orus project in `path`; `run` and `containers` are the agent's (a command, and a project's status)."""
 
     def __init__(self, path: Path, run: Runner, containers: Callable[[str], dict[str, Any]]) -> None:
         self.path = path
@@ -509,7 +509,7 @@ class Steam:
         if (config / "selectedAppsToPrefill.saved.json").exists():
             raise SteamError(409, "A download of some games is running: change the chosen games when it ends")
         if not config.is_dir():
-            raise SteamError(409, f"{config} does not exist: run the steam-cache project's update.sh")
+            raise SteamError(409, f"{config} does not exist: run Orus's scripts/update.sh")
         ids = sorted(set(app_ids))
         # The folder is this user's, the file the prefill container's: replaced, not written over
         tmp = config / "selectedAppsToPrefill.json.tmp"

@@ -1,5 +1,5 @@
 [Unit]
-Description=Game Center engine (Steam cache queues and API on :3031)
+Description=Orus engine (Steam cache queues and API on :3031)
 After=network-online.target
 
 [Service]
