@@ -1,0 +1,46 @@
+{
+  "name": "game-launcher",
+  "version": "1.4.0",
+  "description": "Orus, a local game library launcher for Windows. Scans your drives, fetches metadata and tracks playtime.",
+  "main": "./out/main/index.js",
+  "author": "dnielpy",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "rebuild": "electron-builder install-app-deps",
+    "postinstall": "electron-builder install-app-deps",
+    "dist": "npm run build && electron-builder --win"
+  },
+  "dependencies": {
+    "better-sqlite3": "12.11.1",
+    "three": "0.181.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.18",
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "22.15.30",
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "@types/three": "0.181.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "electron": "39.8.10",
+    "electron-builder": "26.0.12",
+    "electron-vite": "5.0.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "tailwindcss": "4.1.18",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "3.2.7",
+    "zustand": "5.0.6"
+  }
+}
