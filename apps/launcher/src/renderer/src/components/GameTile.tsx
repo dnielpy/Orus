@@ -3,7 +3,7 @@ import { formatHoursShort } from '../format'
 import { useLauncher } from '../store'
 import switchBadge from '../assets/switch-badge.png'
 import { Cover } from './GameArt'
-import { SteamBadge } from './SteamBadge'
+import { SteamBadge, useOnSteamCache } from './SteamBadge'
 import { steamAppIdOf } from '@shared/steamGame'
 
 export function GameTile({ game, showPlaytime = false }: { game: Game; showPlaytime?: boolean }) {
@@ -11,6 +11,7 @@ export function GameTile({ game, showPlaytime = false }: { game: Game; showPlayt
   const running = useLauncher((state) => state.runningGameIds.includes(game.id))
   // Games that are not on disk keep their cover as it is; the line under the title says they are not installed.
   const notInstalled = game.status !== 'installed'
+  const onSteamCache = useOnSteamCache(steamAppIdOf(game))
 
   return (
     <button type="button" onClick={() => select(game.id)} className="game-tile group flex w-full flex-col text-left" title={game.title}>
@@ -25,7 +26,7 @@ export function GameTile({ game, showPlaytime = false }: { game: Game; showPlayt
         {!running && !game.needsReview && game.platform === 'switch' && (
           <img src={switchBadge} alt="Nintendo Switch" title="Nintendo Switch" draggable={false} className="absolute left-2 top-2 h-7 w-7 rounded-md shadow-[0_2px_8px_rgba(0,0,0,0.45)]" />
         )}
-        {!running && !game.needsReview && game.platform !== 'switch' && steamAppIdOf(game) !== null && <SteamBadge className="absolute left-2 top-2 h-7 w-7" />}
+        {!running && !game.needsReview && game.platform !== 'switch' && onSteamCache && <SteamBadge className="absolute left-2 top-2 h-7 w-7" />}
         {game.favorite && (
           <span className="absolute right-2 top-2 text-sm text-white drop-shadow" aria-label="Favorite">
             ★

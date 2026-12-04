@@ -214,8 +214,14 @@ export function connectEvents(): () => void {
     useLauncher.setState({ runningGameIds })
     void useLauncher.getState().refresh()
   })
-  const offAccount = window.api.account.onChanged((account) => useLauncher.setState({ account }))
-  void window.api.account.get().then((account) => useLauncher.setState({ account }))
+  // Signed in: the Steam cache's list too, for the badges on the games it has
+  const withAccount = (account: AccountState) => {
+    const hadUser = useLauncher.getState().account?.user != null
+    useLauncher.setState({ account })
+    if (account.user && (!hadUser || !useLauncher.getState().steamLibrary)) void useLauncher.getState().loadSteam('library')
+  }
+  const offAccount = window.api.account.onChanged(withAccount)
+  void window.api.account.get().then(withAccount)
   const offUpdates = window.api.updates.onStatus((update) => useLauncher.setState({ update }))
   void window.api.updates.get().then((update) => useLauncher.setState({ update }))
   void window.api.profile.get().then((profile) => useLauncher.setState({ profile }))
