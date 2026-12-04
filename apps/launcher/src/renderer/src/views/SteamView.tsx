@@ -21,9 +21,7 @@ const STATE_COLORS: Record<SteamAppState, string> = {
   unknown: 'bg-raised text-muted'
 }
 
-const INTERVALS = [30, 60, 120, 360, 720, 1440]
-
-type Filter = 'all' | 'server' | 'missing' | 'queued' | 'pc'
+type Filter = 'all' | 'queued' | 'pc'
 
 function useAction() {
   const { setError, loadSteam } = useLauncher()
@@ -157,76 +155,6 @@ function QueueList({ title, items, empty }: { title: string; items: SteamQueueIt
   )
 }
 
-function AutoUpdate({ status }: { status: SteamStatus }) {
-  const { busy, run } = useAction()
-  const { auto_update: auto, interval_minutes: interval } = status.settings
-  const last = status.last_check
-  return (
-    <section className="flex flex-col gap-4 rounded-lg bg-surface px-5 py-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h3 className="font-semibold">Automatic updates</h3>
-          <p className="text-sm text-muted">The server checks your games and downloads their updates by itself.</p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={auto}
-          disabled={busy !== null}
-          onClick={() => void run('auto', () => window.api.steam.settings({ autoUpdate: !auto }))}
-          className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${auto ? 'bg-accent' : 'bg-raised'}`}
-        >
-          <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${auto ? 'translate-x-6' : 'translate-x-1'}`} />
-          <span className="sr-only">Automatic updates</span>
-        </button>
-      </div>
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <label htmlFor="steam-interval" className="text-muted">
-          Check every
-        </label>
-        <select
-          id="steam-interval"
-          value={interval}
-          disabled={!auto || busy !== null}
-          onChange={(event) => void run('interval', () => window.api.steam.settings({ intervalMinutes: Number(event.target.value) }))}
-          className="rounded-md border border-line bg-canvas px-2 py-1.5 outline-none focus:border-accent-bright disabled:opacity-50"
-        >
-          {[...new Set([...INTERVALS, interval])].sort((a, b) => a - b).map((minutes) => (
-            <option key={minutes} value={minutes}>
-              {minutes < 60 ? `${minutes} minutes` : minutes === 60 ? 'hour' : minutes % 60 === 0 && minutes < 1440 ? `${minutes / 60} hours` : minutes === 1440 ? 'day' : `${minutes} minutes`}
-            </option>
-          ))}
-        </select>
-        <button type="button" disabled={busy !== null} onClick={() => void run('check', () => window.api.steam.check())} className="ml-auto rounded-md bg-raised px-4 py-2 hover:bg-line disabled:opacity-50">
-          {busy === 'check' ? 'Asking' : 'Check now'}
-        </button>
-      </div>
-      {last?.at && (
-        <p className="text-xs text-muted">
-          Last checked {formatDateTime(last.at)}
-          {last.error ? `: ${last.error}` : last.updates.length > 0 ? `, ${last.updates.length} update${last.updates.length === 1 ? '' : 's'} found` : ', everything up to date'}
-        </p>
-      )}
-    </section>
-  )
-}
-
-function CacheUsage({ status }: { status: SteamStatus }) {
-  const { cache } = status
-  const share = cache.limit_bytes > 0 ? Math.min(100, (cache.bytes / cache.limit_bytes) * 100) : 0
-  return (
-    <section className="flex flex-col gap-3 rounded-lg bg-surface px-5 py-4">
-      <h3 className="font-semibold">Space on the server</h3>
-      <div className="flex items-baseline gap-2">
-        <span className="font-display text-2xl font-semibold">{cache.measuring && cache.bytes < 1024 ? '…' : formatBytes(cache.bytes)}</span>
-        <span className="text-sm text-muted">of {formatBytes(cache.limit_bytes)} for the cache</span>
-      </div>
-      <ProgressBar percent={share} />
-      {cache.disk && <p className="text-xs text-muted">{formatBytes(cache.disk.free)} free on the disk</p>}
-    </section>
-  )
-}
-
 function AppTile({ app, onPc }: { app: SteamApp; onPc: boolean }) {
   const { busy, run } = useAction()
   const queued = app.queue
@@ -269,30 +197,86 @@ function AppTile({ app, onPc }: { app: SteamApp; onPc: boolean }) {
   )
 }
 
+/** Games of the account the person added to the server: on it, queued or downloading. */
+function isAdded(app: SteamApp): boolean {
+  return app.queue !== null || app.state === 'up_to_date' || app.state === 'downloaded'
+}
+
+/** The rest of the Steam account, to pick a game to keep on the server. */
+function AddGames({ onClose }: { onClose: () => void }) {
+  const { steamLibrary } = useLauncher()
+  const { busy, run } = useAction()
+  const [query, setQuery] = useState('')
+  const text = query.trim().toLowerCase()
+  const candidates = (steamLibrary?.apps ?? [])
+    .filter((app) => !isAdded(app) && app.state !== 'unavailable')
+    .filter((app) => !text || app.name.toLowerCase().includes(text))
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return (
+    <div data-gamepad-scope="45" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Add a game" onClick={(event) => event.stopPropagation()} className="relative flex max-h-[85vh] w-full max-w-[640px] flex-col gap-4 rounded-xl bg-surface px-7 py-7 shadow-[0_30px_120px_rgba(0,0,0,0.6)]">
+        <button type="button" onClick={onClose} data-gamepad-back aria-label="Close" className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg hover:bg-black/70">
+          ✕
+        </button>
+        <div>
+          <h2 className="font-display text-2xl font-semibold">Add a game</h2>
+          <p className="mt-1 text-sm text-muted">Games of the Steam account that are not on the server. The server downloads the one you add and keeps it up to date.</p>
+        </div>
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" autoFocus className="rounded-md border border-line bg-canvas px-3 py-2 text-sm outline-none placeholder:text-muted/60 focus:border-accent-bright" />
+        <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+          {candidates.length === 0 && <li className="text-sm text-muted">{text ? 'No games match.' : 'Every game of the account is already on the server.'}</li>}
+          {candidates.map((app) => (
+            <li key={app.app_id} className="flex items-center gap-3 rounded-md bg-canvas px-2 py-2">
+              <Art src={app.art?.header} className="h-10 w-[86px] shrink-0 rounded-sm" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm">{app.name}</span>
+                {app.bytes ? <span className="block text-xs text-muted">{formatBytes(app.bytes)}</span> : null}
+              </span>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void run(`add-${app.app_id}`, () => window.api.steam.enqueue('games', app.app_id))}
+                className="shrink-0 rounded-md bg-accent px-4 py-1.5 text-sm font-semibold text-white enabled:hover:bg-accent-bright enabled:hover:text-black disabled:opacity-50"
+              >
+                {busy === `add-${app.app_id}` ? 'Adding' : 'Add'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  )
+}
+
 function Library() {
   const { steamLibrary, games, loadSteam } = useLauncher()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  const [adding, setAdding] = useState(false)
   const onPc = useMemo(() => new Set(isWeb() ? [] : games.map((game) => steamAppIdOf(game)).filter((id): id is number => id !== null)), [games])
+  const added = useMemo(() => (steamLibrary?.apps ?? []).filter(isAdded), [steamLibrary])
 
   const apps = useMemo(() => {
     const text = query.trim().toLowerCase()
-    return (steamLibrary?.apps ?? [])
+    return added
       .filter((app) => !text || app.name.toLowerCase().includes(text))
       .filter((app) => {
-        if (filter === 'server') return app.state === 'up_to_date' || app.state === 'downloaded'
-        if (filter === 'missing') return app.state === 'needs_download'
         if (filter === 'queued') return app.queue !== null
         if (filter === 'pc') return onPc.has(app.app_id)
         return true
       })
       .sort((a, b) => Number(b.queue !== null) - Number(a.queue !== null) || a.name.localeCompare(b.name))
-  }, [steamLibrary, query, filter, onPc])
+  }, [added, query, filter, onPc])
 
   const filters: { id: Filter; label: string }[] = [
     { id: 'all', label: 'All' },
-    { id: 'server', label: 'On the server' },
-    { id: 'missing', label: 'Not downloaded' },
     { id: 'queued', label: 'In queue' },
     ...(isWeb() ? [] : [{ id: 'pc' as const, label: 'On this PC' }])
   ]
@@ -300,11 +284,14 @@ function Library() {
   return (
     <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="font-display text-xl font-semibold">Your Steam games</h2>
-        <span className="text-sm text-muted">{steamLibrary ? `${steamLibrary.apps.length} games` : ''}</span>
+        <h2 className="font-display text-xl font-semibold">Games on the server</h2>
+        <span className="text-sm text-muted">{steamLibrary ? `${added.length} ${added.length === 1 ? 'game' : 'games'}` : ''}</span>
         <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" className="ml-auto w-56 rounded-md border border-line bg-canvas px-3 py-2 text-sm outline-none placeholder:text-muted/60 focus:border-accent-bright" />
         <button type="button" onClick={() => void loadSteam('library')} className="rounded-md bg-raised px-3 py-2 text-sm hover:bg-line" title="Reload the list">
           Refresh
+        </button>
+        <button type="button" disabled={!steamLibrary} onClick={() => setAdding(true)} className="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white enabled:hover:bg-accent-bright enabled:hover:text-black disabled:opacity-50">
+          Add a game
         </button>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -316,8 +303,8 @@ function Library() {
       </div>
       {!steamLibrary ? (
         <p className="text-sm text-muted">Loading…</p>
-      ) : steamLibrary.apps.length === 0 ? (
-        <p className="rounded-md bg-surface px-5 py-4 text-sm text-muted">{steamLibrary.scanning ? 'The server is reading the Steam library…' : 'No games yet. The server reads the Steam account’s library after linking it.'}</p>
+      ) : added.length === 0 ? (
+        <p className="rounded-md bg-surface px-5 py-4 text-sm text-muted">{steamLibrary.scanning ? 'The server is reading the Steam library…' : 'No games on the server yet. Use Add a game to pick one from the Steam account.'}</p>
       ) : apps.length === 0 ? (
         <p className="text-sm text-muted">No games match.</p>
       ) : (
@@ -327,6 +314,7 @@ function Library() {
           ))}
         </div>
       )}
+      {adding && <AddGames onClose={() => setAdding(false)} />}
     </section>
   )
 }
@@ -433,10 +421,6 @@ export function SteamView() {
           <div className="grid gap-5 lg:grid-cols-2">
             <QueueList title="Updates" items={steamStatus.updates} empty="No updates waiting." />
             <QueueList title="Downloads" items={steamStatus.games} empty="Nothing waiting. Pick games below to keep them on the server." />
-          </div>
-          <div className="grid gap-5 lg:grid-cols-2">
-            <AutoUpdate status={steamStatus} />
-            <CacheUsage status={steamStatus} />
           </div>
         </>
       )}
