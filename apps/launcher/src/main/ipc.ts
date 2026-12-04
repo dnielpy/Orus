@@ -445,6 +445,8 @@ export function registerIpcHandlers(services: IpcServices): void {
     if (!file || !existsSync(file)) return null
     const summary = await backup.import(file)
     notifyLibraryChanged()
+    // Imported games, hours, covers and profile go to the account right away
+    account.requestSync(2_000)
     return summary
   })
 
@@ -504,6 +506,8 @@ export function registerIpcHandlers(services: IpcServices): void {
     if (result.canceled || !file) return null
     const summary = await backup.import(file)
     notifyLibraryChanged()
+    // Imported games, hours, covers and profile go to the account right away
+    account.requestSync(2_000)
     // Imported games are checked against this PC: the ones whose folders are here become playable.
     void scanService.start()
     return summary

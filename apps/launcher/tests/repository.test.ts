@@ -207,3 +207,20 @@ describe.skipIf(!sqliteAvailable)('migration 3', () => {
     expect(repository.getGame(repository.insertGame(candidate()))?.platform).toBe('pc')
   })
 })
+
+describe.runIf(sqliteAvailable)('sessions for the account sync', () => {
+  it('includes imported sessions even when they are old, and the one still growing', () => {
+    const repository = setup()
+    const gameId = repository.insertGame(candidate())
+    const live = repository.startSession(gameId, '2026-12-04T10:00:00.000Z')
+    repository.extendSession(live, '2026-12-04T11:00:00.000Z', 3600)
+    // An .orus backup brings sessions from last year: they get new ids
+    repository.addSessions(gameId, [{ startedAt: '2025-01-01T20:00:00.000Z', endedAt: '2025-01-01T21:00:00.000Z', seconds: 3600 }])
+
+    const ack = live + 1
+    const sent = repository.sessionsSince(ack, '2026-12-04T10:30:00.000Z')
+    expect(sent.map((session) => session.startedAt)).toEqual(['2026-12-04T10:00:00.000Z', '2025-01-01T20:00:00.000Z'])
+    expect(repository.sessionsSince(ack, null).map((session) => session.startedAt)).toEqual(['2025-01-01T20:00:00.000Z'])
+    expect(repository.sessionsForGame(gameId)).toHaveLength(2)
+  })
+})

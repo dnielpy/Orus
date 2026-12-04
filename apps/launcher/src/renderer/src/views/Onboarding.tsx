@@ -420,6 +420,15 @@ export function Onboarding() {
     useLauncher.getState().setProfile(await window.api.profile.get())
     setSettings(await window.api.settings.get())
     await useLauncher.getState().refresh()
+    // The account comes next, so the restored library also reaches the server
+    setStep('account')
+  }
+
+  async function afterAccount() {
+    if (!restored) {
+      setStep('games')
+      return
+    }
     setStep('scan')
     setStarted(true)
     await startScan(false)
@@ -479,7 +488,7 @@ export function Onboarding() {
           <ProfileStep active={step === 'profile'} onNext={() => setStep('account')} />
         </Slide>
         <Slide active={step === 'account'}>
-          <AccountStep onNext={() => setStep('games')} />
+          <AccountStep onNext={() => void afterAccount()} />
         </Slide>
         <Slide active={step === 'games'}>
           <GamesStep onStart={(mode) => void begin(mode)} />
