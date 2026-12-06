@@ -22,7 +22,11 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 def user_out(user: User) -> UserOut:
     return UserOut(
-        id=user.id, username=user.username, display_name=user.display_name, skin=user.skin
+        id=user.id,
+        username=user.username,
+        display_name=user.username,
+        avatar_file=user.avatar_file,
+        skin=user.skin,
     )
 
 

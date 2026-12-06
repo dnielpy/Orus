@@ -3,7 +3,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { SteamRequest } from '@shared/ipc'
 import { isAllowedSteamRequest } from '@shared/steamApi'
-import type { AccountDevice, AccountState, AccountUser, Game, HardwareInfo, ProfileState, SkinId } from '@shared/types'
+import type { AccountDevice, AccountState, AccountUser, Game, HardwareInfo, SkinId } from '@shared/types'
 import { identityKeys } from '@shared/gameIdentity'
 import { log } from '../logger'
 import { type CloudGame, type CloudPlan, type CloudSession, planCloudMerge } from './cloudLibrary'
@@ -61,10 +61,18 @@ export interface AccountDeps {
   /** Covers of cloud games arrived: the library is shown again. */
   libraryChanged(): void
   sessionsSince(id: number, endedAfter: string | null): SessionRow[]
-  profile(): ProfileState
+  /** The account's photo as kept on this PC. */
+  photo: {
+    cachedKey(): string | null
+    store(key: string, data: Buffer): Promise<void>
+    clear(): Promise<void>
+    /** A photo chosen on this PC before the profile was the account. */
+    legacyPath(): string | null
+    dropLegacy(): Promise<void>
+  }
   skin(): SkinId
   hardware(): HardwareInfo | null
-  directories: { games: string; icons: string; profile: string }
+  directories: { games: string; icons: string }
   appVersion: string
   deviceName: string
   fetch: (url: string, init?: RequestInit) => Promise<Response>
@@ -83,7 +91,6 @@ export class AccountError extends Error {
 interface MediaInventory {
   games: Record<string, string[]>
   icons: string[]
-  profile: string[]
 }
 
 interface SyncAnswer {
@@ -225,6 +232,7 @@ export class AccountService {
     this.deps.setToken(null)
     this.deps.deleteSetting(KEYS.user)
     this.deps.deleteSetting(KEYS.lastSyncAt)
+    await this.deps.photo.clear()
     this.error = null
     this.clearTimer()
     return this.emit()
@@ -296,6 +304,7 @@ export class AccountService {
     this.emit()
     try {
       // The account is the source of truth: take it first, then tell it what changed here.
+      await this.takeAccount()
       await this.takeCloudLibrary()
       const removed = this.removed()
       const answer = await this.sendLibrary(removed)
@@ -326,6 +335,77 @@ export class AccountService {
       }
       this.emit()
     }
+  }
+
+  // ------------------------------------------------------------------ the profile: the account's name and photo
+
+  private saveUser(user: AccountUser): void {
+    this.deps.setSetting(KEYS.user, JSON.stringify(user))
+  }
+
+  /**
+   * The account's username and photo, from the server. The photo is kept on this PC so it shows offline.
+   * A photo chosen on this PC before the profile was the account goes to an account that has none.
+   */
+  private async takeAccount(): Promise<void> {
+    let user = (await this.call('GET', '/api/auth/me')) as AccountUser
+    if (!user || typeof user.username !== 'string') return
+    const legacy = this.deps.photo.legacyPath()
+    if (legacy) {
+      let done = true
+      if (!user.avatarFile && existsSync(legacy)) {
+        const data = await fs.readFile(legacy).catch(() => null)
+        try {
+          if (data && data.length > 0) user = (await this.call('PUT', '/api/account/photo', data)) as AccountUser
+        } catch (error) {
+          // An older server cannot take it yet: it stays here and goes next time.
+          if (error instanceof AccountError && error.status === 401) throw error
+          log.warn('Could not send the old profile photo to the account', error)
+          done = false
+        }
+      }
+      if (done) await this.deps.photo.dropLegacy()
+    }
+    this.saveUser(user)
+    await this.takePhoto(user)
+    this.emit()
+  }
+
+  private async takePhoto(user: AccountUser): Promise<void> {
+    const key = user.avatarFile ?? null
+    if (!key) {
+      if (this.deps.photo.cachedKey()) await this.deps.photo.clear()
+      return
+    }
+    if (this.deps.photo.cachedKey() === key) return
+    try {
+      const response = await this.deps.fetch(`${this.serverUrl()}/api/media/profile/${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${this.deps.getToken() ?? ''}` },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      if (!response.ok) return
+      const data = Buffer.from(await response.arrayBuffer())
+      if (data.length > 0) await this.deps.photo.store(key, data)
+    } catch (error) {
+      log.warn('Could not download the profile photo', error)
+    }
+  }
+
+  /** A new profile photo for the account, a PNG already cropped. Every PC and the web take it. */
+  async setPhoto(png: Buffer): Promise<AccountState> {
+    if (!this.user()) throw new Error('Sign in to your Orus account to add a profile photo')
+    const user = (await this.call('PUT', '/api/account/photo', png)) as AccountUser
+    this.saveUser(user)
+    if (user.avatarFile) await this.deps.photo.store(user.avatarFile, png)
+    return this.emit()
+  }
+
+  async removePhoto(): Promise<AccountState> {
+    if (!this.user()) throw new Error('Sign in to your Orus account first')
+    const user = (await this.call('DELETE', '/api/account/photo')) as AccountUser
+    this.saveUser(user)
+    await this.deps.photo.clear()
+    return this.emit()
   }
 
   /** The game left the library on this PC: it leaves the account too, on every PC. */
@@ -435,10 +515,10 @@ export class AccountService {
     const ack = Number(this.deps.getSetting(KEYS.sessionAck) ?? '0') || 0
     const lastSync = this.deps.getSetting(KEYS.lastSyncAt)
     const endedAfter = lastSync ? new Date(new Date(lastSync).getTime() - SESSION_OVERLAP_MS).toISOString() : null
-    const profile = this.deps.profile()
     return {
       device: { id: this.deviceId(), name: this.deps.deviceName, appVersion: this.deps.appVersion, hardware: this.deps.hardware() },
-      profile: { name: profile.created ? profile.name : null, avatarFile: profile.avatarFile, skin: this.deps.skin() },
+      // The name and photo are the account's own: only the look goes from here.
+      profile: { skin: this.deps.skin() },
       games: this.localGames(),
       sessions: this.deps.sessionsSince(ack, endedAfter),
       removed
@@ -465,10 +545,6 @@ export class AccountService {
         const icon = path.basename(game.iconPath)
         if (!media.icons.includes(icon)) uploads.push({ url: `/api/sync/media/${device}/icons/${encodeURIComponent(icon)}`, file: path.join(this.deps.directories.icons, icon) })
       }
-    }
-    const avatar = this.deps.profile().avatarFile
-    if (avatar && !media.profile.includes(avatar)) {
-      uploads.push({ url: `/api/sync/media/${device}/profile/${encodeURIComponent(avatar)}`, file: path.join(this.deps.directories.profile, avatar) })
     }
     // Icons can be shared by several games.
     return uploads.filter((upload, index) => uploads.findIndex((other) => other.url === upload.url) === index && existsSync(upload.file))

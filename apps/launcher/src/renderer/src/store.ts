@@ -218,6 +218,8 @@ export function connectEvents(): () => void {
   const withAccount = (account: AccountState) => {
     const hadUser = useLauncher.getState().account?.user != null
     useLauncher.setState({ account })
+    // The profile is the account: its name and photo follow it.
+    void window.api.profile.get().then((profile) => useLauncher.setState({ profile }))
     if (account.user && (!hadUser || !useLauncher.getState().steamLibrary)) void useLauncher.getState().loadSteam('library')
   }
   const offAccount = window.api.account.onChanged(withAccount)

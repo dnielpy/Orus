@@ -90,12 +90,14 @@ async def sync(body: SyncIn, user: UserDep, session: SessionDep) -> SyncOut:
     await session.flush()
 
     if body.profile is not None:
-        if body.profile.name:
-            user.display_name = body.profile.name
+        # The name is the account's username and the photo is set on the account itself
+        # (/api/account/photo). A photo a PC still keeps from before is only taken while
+        # the account has none, so an older launcher never replaces or clears it.
         if body.profile.skin:
             user.skin = body.profile.skin
         avatar = safe_file(body.profile.avatar_file) if body.profile.avatar_file else None
-        user.avatar_file = media_key(device.id, avatar) if avatar else None
+        if avatar and not user.avatar_file:
+            user.avatar_file = media_key(device.id, avatar)
 
     # A game removed on one PC leaves the account: every PC's copy goes.
     removed_keys = set().union(*(identity_keys(game) for game in body.removed))

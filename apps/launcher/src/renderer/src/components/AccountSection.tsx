@@ -5,6 +5,7 @@ import { isWeb } from '../platform'
 import { errorMessage, useLauncher } from '../store'
 import { AccountForm } from './AccountForm'
 import { CacheCard } from './CacheCard'
+import { ProfilePhoto } from './ProfilePhoto'
 
 function Devices() {
   const [devices, setDevices] = useState<AccountDevice[] | null>(null)
@@ -58,8 +59,10 @@ export function AccountSection() {
         {account?.user ? (
           <>
             <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <p className="font-semibold">Signed in as {account.user.displayName ?? account.user.username}</p>
+              <ProfilePhoto className="h-16 w-16" textClass="text-2xl" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-display text-xl font-semibold">{account.user.username}</p>
+                <p className="text-xs text-muted">Your name and photo, on every PC and on the web. Click the photo to change it.</p>
                 <p className="truncate text-sm text-muted">{web ? window.location.host : `${account.serverUrl}, this PC is “${account.deviceName}”`}</p>
               </div>
               <button type="button" disabled={busy !== null} onClick={() => void run('logout')} className="shrink-0 rounded-md bg-raised px-4 py-2 text-sm hover:bg-line disabled:opacity-50">
@@ -81,7 +84,7 @@ export function AccountSection() {
                 </button>
               </div>
             )}
-            {!web && <p className="text-xs text-muted">Your library, hours, covers and profile are sent to the server every few minutes and after each game, so the web shows them. Everything still works without it.</p>}
+            {!web && <p className="text-xs text-muted">Your library, hours and covers are sent to the server every few minutes and after each game, so the web shows them. Everything still works without it.</p>}
           </>
         ) : (
           <>

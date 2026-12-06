@@ -19,8 +19,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     response = await fetch(path, {
       method,
       credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body)
+      headers: body === undefined ? undefined : { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json' },
+      body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body)
     })
   } catch {
     throw new ApiError(0, 'Could not reach the Orus server')
@@ -39,6 +39,35 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   if (response.status === 204) return null as T
   const text = await response.text()
   return (text ? JSON.parse(text) : null) as T
+}
+
+/** Asks for a picture file. Null when the user closes the picker. */
+function pickPicture(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp'
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true })
+    input.addEventListener('cancel', () => resolve(null), { once: true })
+    input.click()
+  })
+}
+
+/** The picture cropped to a centered square, as a small PNG: what the launcher makes too. */
+async function squarePng(file: File, size = 256): Promise<Blob> {
+  const bitmap = await createImageBitmap(file).catch(() => {
+    throw new Error('That file is not a picture Orus can open')
+  })
+  const side = Math.min(bitmap.width, bitmap.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('This browser cannot prepare the picture')
+  context.imageSmoothingQuality = 'high'
+  context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size)
+  bitmap.close()
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not prepare the picture'))), 'image/png'))
 }
 
 const notHere = (what = 'This') => () => Promise.reject(new Error(`${what} is only available in the Orus launcher on your PC`))
@@ -140,10 +169,17 @@ export function createWebApi(): LauncherApi {
     updates: { get: async () => UPDATES, check: async () => UPDATES, download: async () => undefined, cancel: async () => undefined, install: async () => undefined, onStatus: noop },
     profile: {
       get: () => api<ProfileState>('GET', '/api/profile'),
-      save: notHere('Editing the profile'),
-      choosePhoto: async () => null,
-      removePhoto: notHere('Editing the profile'),
-      remove: notHere('Deleting the profile')
+      choosePhoto: async () => {
+        const file = await pickPicture()
+        if (!file) return null
+        const png = await squarePng(file)
+        setUser(await api<AccountUser>('PUT', '/api/account/photo', png))
+        return api<ProfileState>('GET', '/api/profile')
+      },
+      removePhoto: async () => {
+        setUser(await api<AccountUser>('DELETE', '/api/account/photo'))
+        return api<ProfileState>('GET', '/api/profile')
+      }
     },
     data: { export: notHere('Exporting'), import: notHere('Importing'), importLastBackup: async () => null },
     hardware: {

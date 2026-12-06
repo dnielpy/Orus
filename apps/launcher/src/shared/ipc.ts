@@ -52,10 +52,8 @@ export const IpcChannels = {
   settingsSetSteamGridDbKey: 'settings:set-steamgriddb-key',
   settingsSetSkin: 'settings:set-skin',
   profileGet: 'profile:get',
-  profileSave: 'profile:save',
   profileChoosePhoto: 'profile:choose-photo',
   profileRemovePhoto: 'profile:remove-photo',
-  profileDelete: 'profile:delete',
   dataExport: 'data:export',
   dataImport: 'data:import',
   emulatorsAdd: 'emulators:add',
@@ -210,15 +208,12 @@ export interface LauncherApi {
     install(): Promise<void>
     onStatus(listener: (status: UpdateStatus) => void): Unsubscribe
   }
+  /** The profile is the Orus account: its username and its photo. */
   profile: {
     get(): Promise<ProfileState>
-    /** Sets the name. The first call creates the profile. */
-    save(name: string): Promise<ProfileState>
-    /** Opens an image picker; the photo is cropped to a square. Null when cancelled. */
+    /** Asks for a picture and makes it the account's photo, on every PC and the web. Null when cancelled. */
     choosePhoto(): Promise<ProfileState | null>
     removePhoto(): Promise<ProfileState>
-    /** Deletes the profile. Play history stays. */
-    remove(): Promise<ProfileState>
   }
   data: {
     /** Asks where to save, then writes games, play time, images and profile to one file. Null when cancelled. */

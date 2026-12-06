@@ -43,8 +43,8 @@ export function ProfileButton({ className = 'h-10 w-10' }: { className?: string 
       type="button"
       onClick={() => openProfile(true)}
       className="shrink-0 rounded-full ring-accent-bright transition-shadow hover:ring-2 focus-visible:ring-2"
-      aria-label={profile?.created ? `Profile of ${profile.name}` : 'Create your profile'}
-      title={profile?.created ? profile.name : 'Create your profile'}
+      aria-label={profile?.created ? `Profile of ${profile.name}` : 'Sign in to your Orus account'}
+      title={profile?.created ? profile.name : 'Sign in to your Orus account'}
     >
       <Avatar profile={profile} className={className} />
     </button>

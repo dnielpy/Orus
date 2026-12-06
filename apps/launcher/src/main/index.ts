@@ -16,6 +16,7 @@ import { gameMediaDirectory, iconsDirectory } from './services/icons'
 import { PlaytimeTracker } from './services/playtime'
 import { EmulationService } from './services/emulation'
 import { HardwareService } from './services/hardware'
+import type { AccountUser } from '@shared/types'
 import { ProfileService } from './services/profile'
 import { ScanService } from './services/scanService'
 import { SettingsService } from './services/settings'
@@ -133,7 +134,8 @@ if (!hasLock) {
       () => settings.getScanMode()
     )
 
-    const profile = new ProfileService(repository, path.join(app.getPath('userData'), 'profile'))
+    // The profile is the account: it reads the signed-in user, which the account service keeps.
+    const profile = new ProfileService(repository, path.join(app.getPath('userData'), 'profile'), (): AccountUser | null => account.user())
     const backup = new BackupService(repository, profile, { games: gameMediaDirectory(), icons: iconsDirectory() }, app.getVersion())
     const updates = new UpdateService((status) => send(IpcChannels.updatesStatus, status))
     const account = new AccountService({
@@ -169,10 +171,16 @@ if (!hasLock) {
       },
       libraryChanged: () => send(IpcChannels.libraryChanged, { runningGameIds: playtime.runningGameIds() }),
       sessionsSince: (id, endedAfter) => repository.sessionsSince(id, endedAfter),
-      profile: () => profile.get(),
+      photo: {
+        cachedKey: () => profile.cachedKey(),
+        store: (key, data) => profile.storePhoto(key, data),
+        clear: () => profile.clearPhoto(),
+        legacyPath: () => profile.legacyPhotoPath(),
+        dropLegacy: () => profile.dropLegacy()
+      },
       skin: () => settings.getSkin(),
       hardware: () => hardware.cached(),
-      directories: { games: gameMediaDirectory(), icons: iconsDirectory(), profile: profile.directory },
+      directories: { games: gameMediaDirectory(), icons: iconsDirectory() },
       appVersion: app.getVersion(),
       deviceName: os.hostname(),
       fetch: (url, init) => net.fetch(url, init),

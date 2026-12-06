@@ -18,7 +18,7 @@ import { planRelocation } from './services/relocate'
 import { isCloudOnly } from './account/cloudLibrary'
 import type { PlaytimeTracker } from './services/playtime'
 import type { HardwareService } from './services/hardware'
-import type { ProfileService } from './services/profile'
+import { squarePhotoFromFile, type ProfileService } from './services/profile'
 import { dailyTotals } from '@shared/stats'
 import { romLaunchArgs, type EmulationService } from './services/emulation'
 import { gameMediaDirectory, iconsDirectory } from './services/icons'
@@ -386,7 +386,7 @@ export function registerIpcHandlers(services: IpcServices): void {
   })
 
   ipcMain.handle(IpcChannels.hardwareGet, () => hardware.get())
-  ipcMain.handle(IpcChannels.statsDaily, (_event, rawDays: unknown) => dailyTotals(repository.listSessions(), z.number().int().min(1).max(366).parse(rawDays)))
+  ipcMain.handle(IpcChannels.statsDaily, (_event, rawDays: unknown) => dailyTotals(repository.listAllSessions(), z.number().int().min(1).max(366).parse(rawDays)))
   ipcMain.handle(IpcChannels.statsGame, (_event, rawId: unknown) => repository.sessionsForGame(idSchema.parse(rawId)))
 
   const usernameSchema = z.string().trim().min(1).max(64)
@@ -468,12 +468,10 @@ export function registerIpcHandlers(services: IpcServices): void {
     return profileChanged(settingsState())
   })
 
+  // The profile is the account: its username, and a photo kept on the server.
   ipcMain.handle(IpcChannels.profileGet, () => profile.get())
-  ipcMain.handle(IpcChannels.profileSave, (_event, rawName: unknown) => {
-    const name = z.string().trim().min(1).max(40).parse(rawName)
-    return profileChanged(profile.setName(name))
-  })
   ipcMain.handle(IpcChannels.profileChoosePhoto, async (event) => {
+    if (!account.user()) throw new Error('Sign in to your Orus account to add a profile photo')
     const window = BrowserWindow.fromWebContents(event.sender)
     const options = {
       title: 'Choose your profile photo',
@@ -483,10 +481,13 @@ export function registerIpcHandlers(services: IpcServices): void {
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     const file = result.filePaths[0]
     if (result.canceled || !file) return null
-    return profileChanged(await profile.setPhotoFromFile(file))
+    await account.setPhoto(squarePhotoFromFile(file))
+    return profile.get()
   })
-  ipcMain.handle(IpcChannels.profileRemovePhoto, async () => profileChanged(await profile.removePhoto()))
-  ipcMain.handle(IpcChannels.profileDelete, async () => profileChanged(await profile.remove()))
+  ipcMain.handle(IpcChannels.profileRemovePhoto, async () => {
+    await account.removePhoto()
+    return profile.get()
+  })
 
   ipcMain.handle(IpcChannels.dataExport, async (event) => {
     const window = BrowserWindow.fromWebContents(event.sender)

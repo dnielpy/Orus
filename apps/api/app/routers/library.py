@@ -72,9 +72,8 @@ async def sessions(
 
 @router.get("/profile", response_model=ProfileOut)
 async def profile(user: UserDep) -> ProfileOut:
-    return ProfileOut(
-        created=True, name=user.display_name or user.username, avatar_file=user.avatar_file
-    )
+    """The profile is the account: its username and its photo."""
+    return ProfileOut(created=True, name=user.username, avatar_file=user.avatar_file)
 
 
 @router.get("/devices", response_model=list[DeviceOut])

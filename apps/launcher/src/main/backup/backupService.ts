@@ -7,9 +7,9 @@ import { backupManifestSchema, type BackupManifest } from './schema'
 
 export interface ProfileAccess {
   get(): ProfileState
-  setName(name: string): ProfileState
+  /** Keeps a photo from a backup on this PC; it goes to the account if the account has none. */
+  restoreLegacyPhoto(data: Buffer): Promise<void>
   avatarPath(): string | null
-  setPhotoFromBuffer(png: Buffer): Promise<ProfileState>
 }
 
 export interface BackupDirectories {
@@ -189,11 +189,13 @@ export class BackupService {
       }
 
       let profileRestored = false
-      if (manifest.profile && manifest.profile.name.trim() && !this.profile.get().created) {
-        this.profile.setName(manifest.profile.name)
-        const avatar = manifest.profile.avatar ? await container.read(manifest.profile.avatar) : null
-        if (avatar) await this.profile.setPhotoFromBuffer(avatar)
-        profileRestored = true
+      // The name is the account's username; only a photo comes back, for an account that has none.
+      if (manifest.profile?.avatar && !this.profile.get().avatarFile) {
+        const avatar = await container.read(manifest.profile.avatar)
+        if (avatar) {
+          await this.profile.restoreLegacyPhoto(avatar)
+          profileRestored = true
+        }
       }
 
       return { gamesAdded, gamesMerged, sessionsAdded, imagesRestored, profileRestored, exportedAt: manifest.exportedAt }

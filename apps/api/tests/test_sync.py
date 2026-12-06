@@ -27,7 +27,8 @@ async def test_sync_stores_the_library_and_sessions(launcher: AsyncClient):
     titles = sorted(g["title"] for g in (await launcher.get("/api/library")).json())
     assert titles == ["Celeste", "Hades"]
     profile = (await launcher.get("/api/profile")).json()
-    assert profile == {"created": True, "name": "Dani", "avatarFile": f"{DEVICE}~me.png"}
+    # The name is the account's username; a PC's photo is taken while the account has none.
+    assert profile == {"created": True, "name": "Daniel", "avatarFile": f"{DEVICE}~me.png"}
     devices = (await launcher.get("/api/devices")).json()
     assert [d["name"] for d in devices] == ["Desk"]
     assert devices[0]["hardware"] == {"cpu": None}

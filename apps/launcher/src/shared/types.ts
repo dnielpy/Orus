@@ -279,9 +279,9 @@ export interface UpdateStatus {
   checkedAt: string | null
 }
 
-/** The profile: kept on this PC and, once signed in, sent to the Orus server. */
+/** The profile is the Orus account: its username and its photo. */
 export interface ProfileState {
-  /** True once the user chose a name. */
+  /** True while signed in to an account. */
   created: boolean
   name: string
   /** Image file inside the profile folder, served as media://profile/<file>. */
@@ -315,8 +315,11 @@ export interface PlaySessionRecord {
 
 export interface AccountUser {
   id: number
+  /** The account's one name, shown everywhere as the profile's name. */
   username: string
   displayName: string | null
+  /** The account's profile photo on the server, served at /api/media/profile/<avatarFile>. */
+  avatarFile?: string | null
 }
 
 /** The Orus account this PC syncs to. Without one, everything stays on this PC. */

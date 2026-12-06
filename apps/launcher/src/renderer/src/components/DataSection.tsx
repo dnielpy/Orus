@@ -57,7 +57,7 @@ export function DataSection() {
       <div className={card}>
         <div className="min-w-0">
           <h3 className="font-semibold">Export your data</h3>
-          <p className="text-sm text-muted">Games, hours and sessions, covers, banners, descriptions, favorites and your profile.</p>
+          <p className="text-sm text-muted">Games, hours and sessions, covers, banners, descriptions and favorites.</p>
         </div>
         <button type="button" disabled={busy !== null} onClick={() => void exportData()} className={action}>
           {busy === 'export' ? 'Exporting' : 'Export…'}
@@ -76,7 +76,7 @@ export function DataSection() {
 
       <div className={`${card} mt-3`}>
         <div className="min-w-0">
-          <h3 className="font-semibold">Delete profile and start over</h3>
+          <h3 className="font-semibold">Delete everything and start over</h3>
           <p className="text-sm text-muted">Saves and checks a full backup first, then clears Orus and opens the welcome screen again.</p>
         </div>
         <button type="button" disabled={busy !== null} onClick={() => void startOver()} className={`${action} hover:!bg-danger hover:!text-white`}>
@@ -94,7 +94,7 @@ export function DataSection() {
         <div role="status" className="flex flex-col gap-1 rounded-md bg-accent/15 px-4 py-3 text-sm">
           <span>
             Added {plural(result.summary.gamesAdded, 'game', 'games')}, updated {result.summary.gamesMerged}, and brought in {plural(result.summary.sessionsAdded, 'play session', 'play sessions')}
-            {result.summary.profileRestored ? ', plus your profile' : ''}.
+            {result.summary.profileRestored ? ', plus your profile photo' : ''}.
           </span>
           <span className="text-muted">Orus is checking this PC now. Games whose folder is somewhere else show as not installed; open one and use Change location to point to it.</span>
         </div>

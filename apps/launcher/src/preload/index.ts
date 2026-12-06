@@ -77,10 +77,8 @@ const api: LauncherApi = {
   },
   profile: {
     get: () => ipcRenderer.invoke(IpcChannels.profileGet),
-    save: (name) => ipcRenderer.invoke(IpcChannels.profileSave, name),
     choosePhoto: () => ipcRenderer.invoke(IpcChannels.profileChoosePhoto),
-    removePhoto: () => ipcRenderer.invoke(IpcChannels.profileRemovePhoto),
-    remove: () => ipcRenderer.invoke(IpcChannels.profileDelete)
+    removePhoto: () => ipcRenderer.invoke(IpcChannels.profileRemovePhoto)
   },
   data: {
     export: () => ipcRenderer.invoke(IpcChannels.dataExport),

@@ -66,10 +66,8 @@ class FakeProfile implements ProfileAccess {
     return this.avatarFile
   }
   avatarFile: string | null = null
-  async setPhotoFromBuffer(png: Buffer) {
-    this.avatar = png
-    this.state = { ...this.state, avatarFile: 'avatar-1.png' }
-    return this.state
+  async restoreLegacyPhoto(data: Buffer) {
+    this.avatar = data
   }
 }
 
@@ -85,7 +83,7 @@ function environment(name: string) {
 }
 
 describe.skipIf(!sqliteAvailable)('BackupService', () => {
-  it('moves games, hours, covers and the profile to another library', async () => {
+  it('moves games, hours, covers and the profile photo to another library', async () => {
     const source = environment('source')
     const id = source.repository.insertGame(candidate())
     source.repository.setMetadata(id, metadata, 'matched')
@@ -137,7 +135,8 @@ describe.skipIf(!sqliteAvailable)('BackupService', () => {
     expect(imported.iconPath).toBe(`${imported.id}.png`)
     expect(await fs.readFile(path.join(target.directories.games, String(imported.id), 'cover.jpg'), 'utf8')).toBe('COVER')
     expect(await fs.readFile(path.join(target.directories.icons, `${imported.id}.png`), 'utf8')).toBe('ICON')
-    expect(target.profile.state.name).toBe('Daniel')
+    // The name is the account's username: only the photo comes back, to go to an account without one.
+    expect(target.profile.state.name).toBe('')
     expect(target.profile.avatar?.toString()).toBe('AVATAR')
   })
 

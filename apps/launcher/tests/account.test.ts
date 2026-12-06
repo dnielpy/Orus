@@ -38,6 +38,7 @@ function setup(responses: Record<string, unknown> = {}) {
   const applied: CloudPlan[] = []
   const cloudSessions: { cloudId: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[] = []
   const forgotten: number[] = []
+  const photo: { key: string | null; data: Buffer | null; legacy: string | null } = { key: null, data: null, legacy: null }
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const route = `${init?.method ?? 'GET'} ${new URL(url).pathname}`
     const raw = init?.body
@@ -65,16 +66,30 @@ function setup(responses: Record<string, unknown> = {}) {
     setCloudSessions: (sessions) => void cloudSessions.splice(0, cloudSessions.length, ...sessions),
     forgetCloud: () => void forgotten.push(1),
     sessionsSince: (id) => [{ id, gameId: 1, startedAt: '2026-12-01T20:00:00Z', endedAt: '2026-12-01T21:00:00Z', seconds: 3600 }],
-    profile: () => ({ created: true, name: 'Dani', avatarFile: 'me.png' }),
+    photo: {
+      cachedKey: () => photo.key,
+      store: async (key, data) => {
+        photo.key = key
+        photo.data = data
+      },
+      clear: async () => {
+        photo.key = null
+        photo.data = null
+      },
+      legacyPath: () => photo.legacy,
+      dropLegacy: async () => {
+        photo.legacy = null
+      }
+    },
     skin: () => 'cinema',
     hardware: () => null,
-    directories: { games: path.join(dir.path, 'games'), icons: path.join(dir.path, 'icons'), profile: path.join(dir.path, 'profile') },
+    directories: { games: path.join(dir.path, 'games'), icons: path.join(dir.path, 'icons') },
     appVersion: '2.0.0',
     deviceName: 'DESK',
     fetch,
     onChange: (state) => states.push(state)
   })
-  return { service, settings, calls, states, games, applied, cloudSessions, forgotten, dir, token: () => token }
+  return { service, settings, calls, states, games, applied, cloudSessions, forgotten, dir, photo, token: () => token }
 }
 
 const cleanups: (() => void)[] = []
@@ -110,8 +125,65 @@ describe('AccountService', () => {
     expect(login.body).toMatchObject({ client: 'launcher', deviceName: 'DESK' })
     const sync = calls.find((call) => call.url.endsWith('/api/sync'))!
     expect(sync.headers['Authorization']).toBe('Bearer tok')
-    expect(sync.body).toMatchObject({ device: { name: 'DESK', appVersion: '2.0.0' }, profile: { name: 'Dani', avatarFile: 'me.png', skin: 'cinema' } })
+    expect(sync.body).toMatchObject({ device: { name: 'DESK', appVersion: '2.0.0' }, profile: { skin: 'cinema' } })
+    // The name and photo are the account's: a PC never sends its own.
+    expect((sync.body as { profile: Record<string, unknown> }).profile).toEqual({ skin: 'cinema' })
     expect((sync.body as { sessions: unknown[] }).sessions).toHaveLength(1)
+  })
+
+  it('takes the account photo from the server and keeps a copy for offline use', async () => {
+    const picture = new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+    const { service, dir, photo, settings } = setup({
+      'POST /api/auth/login': { user: { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: null }, token: 'tok' },
+      'GET /api/auth/me': { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: 'account-photo~photo-1.png' },
+      'GET /api/media/profile/': picture,
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [] } }
+    })
+    cleanups.push(dir.cleanup)
+    const state = await service.login('Daniel', 'secret123')
+    service.stop()
+    expect(state.user?.avatarFile).toBe('account-photo~photo-1.png')
+    expect(JSON.parse(settings.get('account.user')!).avatarFile).toBe('account-photo~photo-1.png')
+    expect(photo.key).toBe('account-photo~photo-1.png')
+    expect([...photo.data!]).toEqual([1, 2, 3])
+  })
+
+  it('sends a photo chosen before the profile was the account to an account without one', async () => {
+    const { service, dir, photo, calls } = setup({
+      'POST /api/auth/login': { user: { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: null }, token: 'tok' },
+      'GET /api/auth/me': { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: null },
+      'PUT /api/account/photo': { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: 'account-photo~photo-2.png' },
+      'GET /api/media/profile/': new Response(new Uint8Array([9]), { status: 200 }),
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [] } }
+    })
+    cleanups.push(dir.cleanup)
+    mkdirSync(path.join(dir.path, 'profile'), { recursive: true })
+    photo.legacy = path.join(dir.path, 'profile', 'avatar-1.png')
+    writeFileSync(photo.legacy, 'OLD')
+    await service.login('Daniel', 'secret123')
+    service.stop()
+    const upload = calls.find((call) => call.method === 'PUT' && call.url.endsWith('/api/account/photo'))!
+    expect(Buffer.from(upload.body as Uint8Array).toString()).toBe('OLD')
+    expect(photo.legacy).toBeNull()
+    expect(photo.key).toBe('account-photo~photo-2.png')
+  })
+
+  it('sets and removes the account photo', async () => {
+    const { service, dir, photo } = setup({
+      'POST /api/auth/login': { user: { id: 1, username: 'Daniel', displayName: 'Daniel' }, token: 'tok' },
+      'PUT /api/account/photo': { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: 'account-photo~photo-3.png' },
+      'DELETE /api/account/photo': { id: 1, username: 'Daniel', displayName: 'Daniel', avatarFile: null },
+      'POST /api/sync': { syncedAt: '2026-12-04T10:00:00Z', lastSessionId: 0, media: { games: {}, icons: [] } }
+    })
+    cleanups.push(dir.cleanup)
+    await service.login('Daniel', 'secret123')
+    service.stop()
+    const set = await service.setPhoto(Buffer.from('PNG'))
+    expect(set.user?.avatarFile).toBe('account-photo~photo-3.png')
+    expect(photo.data?.toString()).toBe('PNG')
+    const removed = await service.removePhoto()
+    expect(removed.user?.avatarFile).toBeNull()
+    expect(photo.key).toBeNull()
   })
 
   it('reports an unreachable server and keeps working offline', async () => {
@@ -142,7 +214,7 @@ describe('AccountService', () => {
       }),
       game(4, { iconPath: 'hades.png' })
     )
-    const urls = service.missingMedia({ games: { '3': ['cover.jpg'] }, icons: [], profile: ['me.png'] }).map((upload) => upload.url)
+    const urls = service.missingMedia({ games: { '3': ['cover.jpg'] }, icons: [], }).map((upload) => upload.url)
     const device = service.deviceId()
     expect(urls).toEqual([`/api/sync/media/${device}/games/3/hero.jpg`, `/api/sync/media/${device}/icons/hades.png`])
   })

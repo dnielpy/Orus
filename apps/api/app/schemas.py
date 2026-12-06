@@ -20,7 +20,10 @@ class Credentials(Camel):
 class UserOut(Camel):
     id: int
     username: str
+    # The username: an account has one name. Kept for launchers older than 2.1.
     display_name: str | None
+    # The account's profile photo, served at /api/media/profile/<avatarFile>
+    avatar_file: str | None = None
     skin: str
 
 

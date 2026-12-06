@@ -439,6 +439,17 @@ export class Repository {
     return rows.map((row) => ({ gameId: row.game_id, startedAt: row.started_at, endedAt: row.ended_at, seconds: row.seconds }))
   }
 
+  /** Every session played on any PC of the account, for the charts. */
+  listAllSessions(): BackupSession[] {
+    const rows = this.db.prepare('SELECT game_id, started_at, ended_at, seconds FROM play_sessions ORDER BY started_at').all() as {
+      game_id: number
+      started_at: string
+      ended_at: string
+      seconds: number
+    }[]
+    return rows.map((row) => ({ gameId: row.game_id, startedAt: row.started_at, endedAt: row.ended_at, seconds: row.seconds }))
+  }
+
   /** Sessions from `id` on, plus any that ended after `endedAfter`: what the server may not have yet. */
   sessionsSince(id: number, endedAfter: string | null): { id: number; gameId: number; startedAt: string; endedAt: string; seconds: number }[] {
     const rows = this.db

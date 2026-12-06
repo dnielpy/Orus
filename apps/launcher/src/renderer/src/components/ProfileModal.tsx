@@ -1,99 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
-import { formatHoursShort } from '../format'
+import { useEffect, useMemo } from 'react'
 import { computeProfileStats, formatTotalHours } from '@shared/profileStats'
-import { startOver } from '../resetApp'
-import { errorMessage, useLauncher } from '../store'
-import { Avatar } from './Avatar'
-import { Cover } from './GameArt'
-import { isWeb } from '../platform'
+import { useLauncher } from '../store'
+import { AccountForm } from './AccountForm'
+import { ProfilePhoto } from './ProfilePhoto'
 
-function ProfileForm({ onDone }: { onDone: () => void }) {
-  const { profile, setProfile, setError } = useLauncher()
-  const [name, setName] = useState(profile?.name ?? '')
-  const [busy, setBusy] = useState(false)
-  const editing = profile?.created === true
-
-  async function run(task: () => Promise<void>) {
-    setBusy(true)
-    try {
-      await task()
-    } catch (error) {
-      setError(errorMessage(error))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const choosePhoto = () =>
-    run(async () => {
-      const next = await window.api.profile.choosePhoto()
-      if (next) setProfile(next)
-    })
-  const removePhoto = () => run(async () => setProfile(await window.api.profile.removePhoto()))
-  const save = () =>
-    run(async () => {
-      setProfile(await window.api.profile.save(name))
-      onDone()
-    })
-
+/** Without an account there is no profile: the name and photo are the account's. */
+function SignInPrompt() {
   return (
-    <form
-      className="flex flex-col items-center gap-6 px-5 py-8 sm:px-8 sm:py-10"
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (name.trim()) void save()
-      }}
-    >
+    <div className="flex flex-col items-center gap-6 px-5 py-8 sm:px-8 sm:py-10">
       <div className="text-center">
-        <h2 className="font-display text-2xl font-semibold">{editing ? 'Edit your profile' : 'Create your profile'}</h2>
-        <p className="mt-2 max-w-sm text-sm text-muted">No account needed. Your name and photo stay on this PC, are included when you export your data, and go to your Orus account if you sign in.</p>
+        <h2 className="font-display text-2xl font-semibold">Sign in to your Orus account</h2>
+        <p className="mt-2 max-w-sm text-sm text-muted">Your profile is your account: its username is your name, and the photo you add there shows on every PC and on the web.</p>
       </div>
-
-      <div className="flex flex-col items-center gap-2">
-        <button type="button" onClick={() => void choosePhoto()} disabled={busy} className="group relative rounded-full" aria-label="Choose a photo">
-          <Avatar profile={{ created: name.trim().length > 0, name, avatarFile: profile?.avatarFile ?? null }} className="h-28 w-28" textClass="text-5xl" />
-          <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/55 text-sm font-semibold opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-            {profile?.avatarFile ? 'Change photo' : 'Add photo'}
-          </span>
-        </button>
-        {profile?.avatarFile && (
-          <button type="button" onClick={() => void removePhoto()} disabled={busy} className="text-xs text-muted hover:text-ink">
-            Remove photo
-          </button>
-        )}
+      <div className="w-full max-w-md">
+        <AccountForm compact />
       </div>
-
-      <div className="flex w-full max-w-xs flex-col gap-2">
-        <label htmlFor="profile-name" className="text-sm font-semibold">
-          Your name
-        </label>
-        <input
-          id="profile-name"
-          value={name}
-          maxLength={40}
-          autoFocus
-          onChange={(event) => setName(event.target.value)}
-          placeholder="What should we call you?"
-          className="rounded-md border border-line bg-canvas px-3 py-2.5 text-sm outline-none placeholder:text-muted/60 focus:border-accent-bright"
-        />
-      </div>
-
-      <div className="flex items-center gap-3">
-        <button type="submit" disabled={busy || name.trim().length === 0} className="rounded-md bg-accent px-7 py-2.5 font-semibold text-white enabled:hover:bg-accent-bright enabled:hover:text-black disabled:opacity-50">
-          {editing ? 'Save' : 'Create profile'}
-        </button>
-        {editing && (
-          <button type="button" onClick={onDone} className="rounded-md bg-raised px-5 py-2.5 text-sm hover:bg-line">
-            Cancel
-          </button>
-        )}
-      </div>
-      {editing && (
-        <button type="button" onClick={() => void startOver()} disabled={busy} className="text-xs text-muted hover:text-danger">
-          Delete profile and start over…
-        </button>
-      )}
-    </form>
+    </div>
   )
 }
 
@@ -112,7 +34,7 @@ const MENU: { id: 'settings' | 'stats' | 'hardware'; label: string; hint: string
   { id: 'hardware', label: 'My hardware', hint: 'Your gaming PC, part by part', icon: 'M4 5h16v11H4zM8 20h8M12 16v4M8 9h3v3H8z' }
 ]
 
-function ProfileOverview({ onEdit }: { onEdit: () => void }) {
+function ProfileOverview() {
   const { profile, games, openProfile, setView } = useLauncher()
   const stats = useMemo(() => computeProfileStats(games), [games])
 
@@ -126,16 +48,11 @@ function ProfileOverview({ onEdit }: { onEdit: () => void }) {
   return (
     <div className="flex flex-col gap-7 px-5 py-6 sm:px-8 sm:py-8">
       <div className="flex items-center gap-5">
-        <Avatar profile={profile} className="h-20 w-20" textClass="text-3xl" />
+        <ProfilePhoto className="h-20 w-20" textClass="text-3xl" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate font-display text-3xl font-semibold">{profile?.name}</h2>
-          <p className="text-sm text-muted">{isWeb() ? 'Your stats on all your PCs' : 'Your stats on this PC'}</p>
+          <p className="text-sm text-muted">Your Orus account. Your stats on all your PCs.</p>
         </div>
-        {!isWeb() && (
-          <button type="button" onClick={onEdit} className="rounded-md bg-raised px-4 py-2 text-sm hover:bg-line">
-            Edit profile
-          </button>
-        )}
       </div>
 
       <section className="flex flex-col gap-3">
@@ -178,18 +95,15 @@ function ProfileOverview({ onEdit }: { onEdit: () => void }) {
 
 export function ProfileModal() {
   const { profile, profileOpen, openProfile } = useLauncher()
-  const [editing, setEditing] = useState(false)
 
   useEffect(() => {
     if (!profileOpen) return
-    setEditing(false)
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && openProfile(false)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [profileOpen, openProfile])
 
   if (!profileOpen) return null
-  const showForm = editing || !profile?.created
 
   return (
     <div data-gamepad-scope="40" className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6" onClick={() => openProfile(false)}>
@@ -203,7 +117,7 @@ export function ProfileModal() {
         <button type="button" onClick={() => openProfile(false)} className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg hover:bg-black/70" data-gamepad-back aria-label="Close">
           ✕
         </button>
-        {showForm ? <ProfileForm onDone={() => setEditing(false)} /> : <ProfileOverview onEdit={() => setEditing(true)} />}
+        {profile?.created ? <ProfileOverview /> : <SignInPrompt />}
       </div>
     </div>
   )

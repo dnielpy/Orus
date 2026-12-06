@@ -245,6 +245,8 @@ describe.skipIf(!sqliteAvailable)('Repository: the account library', () => {
     expect(repository.sessionsSince(0, null).map((session) => session.id)).toEqual([own])
     expect(repository.listGamesForSync().map((game) => [game.id, game.playtimeSeconds])).toEqual([[id, 3600]])
     expect(repository.listSessions()).toHaveLength(1)
+    // The charts count every PC's sessions, not only this one's.
+    expect(repository.listAllSessions().map((session) => session.startedAt)).toEqual(['2026-12-01T20:00:00Z', '2026-12-02T20:00:00Z', '2026-12-03T20:00:00Z'])
 
     repository.deleteCloudSessions([70])
     expect(repository.cloudSessionIds()).toEqual([71])

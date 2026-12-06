@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { ImportSummary, LibraryRoot, ScanMode } from '@shared/types'
 import { AccountForm } from '../components/AccountForm'
-import { Avatar } from '../components/Avatar'
+import { ProfilePhoto } from '../components/ProfilePhoto'
 import { Cover } from '../components/GameArt'
 import { OrusMark } from '../components/OrusMark'
 import { PHASE_LABELS, ProgressBar } from '../components/ScanOverlay'
@@ -15,7 +15,7 @@ const WELCOME_COLORS = {
   '--color-accent-bright': '#3d8bff'
 } as CSSProperties
 
-const STEPS = ['welcome', 'profile', 'account', 'games', 'scan'] as const
+const STEPS = ['welcome', 'account', 'games', 'scan'] as const
 type Step = (typeof STEPS)[number]
 
 function Slide({ active, children }: { active: boolean; children: ReactNode }) {
@@ -83,79 +83,6 @@ function WelcomeStep({ onNext, onRestored }: { onNext: () => void; onRestored: (
   )
 }
 
-function ProfileStep({ active, onNext }: { active: boolean; onNext: () => void }) {
-  const { profile, setProfile, setError } = useLauncher()
-  const [name, setName] = useState(profile?.name ?? '')
-  const [busy, setBusy] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    // preventScroll: focusing must not drag the sliding strip sideways.
-    if (active) setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 650)
-  }, [active])
-
-  async function choosePhoto() {
-    try {
-      const next = await window.api.profile.choosePhoto()
-      if (next) setProfile(next)
-    } catch (error) {
-      setError(errorMessage(error))
-    }
-  }
-
-  async function save() {
-    if (!name.trim()) return
-    setBusy(true)
-    try {
-      setProfile(await window.api.profile.save(name.trim()))
-      onNext()
-    } catch (error) {
-      setError(errorMessage(error))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <form
-      className="flex flex-col items-center text-center"
-      onSubmit={(event) => {
-        event.preventDefault()
-        void save()
-      }}
-    >
-      <h1 className="font-display text-4xl font-semibold tracking-tight">Who’s playing?</h1>
-      <p className="mt-3 text-muted">Your name and photo for Orus. They stay on this PC unless you sign in next.</p>
-
-      <button type="button" onClick={() => void choosePhoto()} className="group relative mt-9 rounded-full" aria-label={profile?.avatarFile ? 'Change photo' : 'Add a photo'}>
-        <Avatar profile={{ created: name.trim().length > 0, name, avatarFile: profile?.avatarFile ?? null }} className="h-32 w-32 transition-transform duration-200 group-hover:scale-[1.04]" textClass="text-5xl" />
-        <span className="absolute bottom-1 right-1 flex h-10 w-10 items-center justify-center rounded-full border-4 border-canvas bg-accent text-white transition-transform group-hover:scale-110">
-          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" />
-          </svg>
-        </span>
-      </button>
-      <span className="mt-3 text-xs text-muted">{profile?.avatarFile ? 'Looking good. Click to change it.' : 'Photo is optional'}</span>
-
-      <input
-        ref={inputRef}
-        value={name}
-        maxLength={40}
-        onChange={(event) => setName(event.target.value)}
-        placeholder="Your name"
-        aria-label="Your name"
-        className="mt-8 w-full max-w-sm rounded-xl border border-line bg-surface px-5 py-4 text-center text-lg outline-none transition-colors placeholder:text-muted/50 focus:border-accent-bright"
-      />
-      <div className="mt-9">
-        <button type="submit" className="hidden" aria-hidden tabIndex={-1} />
-        <PrimaryButton disabled={busy || name.trim().length === 0} onClick={() => void save()}>
-          Continue
-        </PrimaryButton>
-      </div>
-    </form>
-  )
-}
-
 function ChoiceCard({ selected, title, description, badge, icon, onClick }: { selected: boolean; title: string; description: string; badge?: string; icon: string; onClick: () => void }) {
   return (
     <button
@@ -192,12 +119,15 @@ function AccountStep({ onNext }: { onNext: () => void }) {
   return (
     <div className="flex flex-col items-center text-center">
       <h1 className="font-display text-4xl font-semibold tracking-tight">Your Orus account</h1>
-      <p className="mt-3 max-w-md text-muted">With an account your library, hours and covers also show on the web, every PC adds to them, and you can use the Steam cache. You can do this later in Settings.</p>
+      <p className="mt-3 max-w-md text-muted">Your account is your profile: its username is your name. With it your library, hours and covers also show on the web, every PC adds to them, and you can use the Steam cache. You can do this later in Settings.</p>
       <div className="mt-8 w-full max-w-md rounded-xl bg-surface/80 px-6 py-6 backdrop-blur">
         {account?.user ? (
-          <p className="text-left text-sm">
-            Signed in as <span className="font-semibold">{account.user.displayName ?? account.user.username}</span>.
-          </p>
+          <div className="flex items-center gap-4 text-left">
+            <ProfilePhoto className="h-16 w-16" textClass="text-2xl" />
+            <p className="text-sm">
+              Signed in as <span className="font-semibold">{account.user.username}</span>. Click the circle to add a profile photo; it shows on every PC.
+            </p>
+          </div>
         ) : (
           <AccountForm compact onDone={onNext} />
         )}
@@ -400,7 +330,7 @@ function ScanStep({ started, restored, onFinish }: { started: boolean; restored:
   )
 }
 
-/** First start: welcome, profile, where the games are, then the first scan. Slides move to the left. */
+/** First start: welcome, the account (which is the profile), where the games are, then the first scan. Slides move to the left. */
 export function Onboarding() {
   const { startScan, setSettings, app, error, dismissError } = useLauncher()
   const [step, setStep] = useState<Step>('welcome')
@@ -482,10 +412,7 @@ export function Onboarding() {
 
       <div className="flex h-full overflow-visible transition-transform duration-[650ms] ease-[cubic-bezier(.65,0,.25,1)]" style={{ transform: `translateX(-${index * 100}%)` }}>
         <Slide active={step === 'welcome'}>
-          <WelcomeStep onNext={() => setStep('profile')} onRestored={(summary) => void onRestored(summary)} />
-        </Slide>
-        <Slide active={step === 'profile'}>
-          <ProfileStep active={step === 'profile'} onNext={() => setStep('account')} />
+          <WelcomeStep onNext={() => setStep('account')} onRestored={(summary) => void onRestored(summary)} />
         </Slide>
         <Slide active={step === 'account'}>
           <AccountStep onNext={() => void afterAccount()} />
