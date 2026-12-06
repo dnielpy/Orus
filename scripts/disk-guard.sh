@@ -8,8 +8,8 @@
 # Each run checks that the disk is mounted, read-write, still there, and that a small file can be written and read back
 # in time. After two failed checks in a row it repairs: stops Docker, unmounts, finds the disk by its UUID whatever its
 # name now, runs fsck, mounts it again, starts Docker (the containers with a restart policy come back) and restarts
-# Orus's engine. If the repair fails twice it reboots the server, at most once every 10 minutes so a missing disk does not loop
-# (meanwhile it keeps repairing every 30 seconds).
+# Orus's engine. If the repair fails twice it reboots the server, at most once every 10 minutes, and after 3
+# reboots in an hour it rests 30 minutes so a missing disk does not loop (meanwhile it keeps repairing every 30 seconds).
 #
 #   orus-disk-guard            check, and repair if needed
 #   orus-disk-guard --check    only say whether the disk is healthy (exit 0) or why not (exit 1)
@@ -169,7 +169,15 @@ reboot_server() {
         log "Not rebooting: the guard rebooted less than $((REBOOT_EVERY / 60)) minutes ago; it keeps trying to repair"
         return
     fi
+    # Three reboots in an hour did not help: the disk or its cable is the problem. Rest 30 minutes (still repairing)
+    recent=$(awk -v t=$((now - 3600)) '$1 >= t' "$STATE/reboots" 2>/dev/null | wc -l)
+    if [ "$recent" -ge 3 ] && [ $((now - last)) -lt 1800 ]; then
+        log "Not rebooting: 3 reboots in the last hour did not help (check the disk and its cable); it keeps trying to repair"
+        return
+    fi
     set_count last-reboot "$now"
+    { awk -v t=$((now - 3600)) '$1 >= t' "$STATE/reboots" 2>/dev/null; echo "$now"; } >"$STATE/reboots.new"
+    mv "$STATE/reboots.new" "$STATE/reboots"
     set_count repairs 0
     set_count fails 0
     log "Rebooting the server to bring the disk back"
