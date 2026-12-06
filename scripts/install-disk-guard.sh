@@ -120,8 +120,9 @@ DISK_GUARD_MOUNT=$MOUNT
 DISK_GUARD_USER=$ENGINE_USER
 # Seconds a test file may take to be written and read back
 DISK_GUARD_TIMEOUT=60
-# Reboot when a repair fails twice (at most once an hour)
+# Reboot when a repair fails twice, at most once every DISK_GUARD_REBOOT_EVERY seconds
 DISK_GUARD_REBOOT=true
+DISK_GUARD_REBOOT_EVERY=600
 EOF
 fi
 install -m 0644 systemd/orus-disk-guard.service systemd/orus-disk-guard.timer /etc/systemd/system/

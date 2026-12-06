@@ -49,7 +49,7 @@ Steam on a PC uses the cache when `lancache.steamcontent.com` resolves to the se
 The USB disk (`/mnt/localtube`: the cache and Docker's data) can drop off the bus under load and come back as another
 device (sda -> sdb); the old mount turns read-only and Docker and every container stop. `orus-disk-guard` (root, every
 30 seconds) finds it and brings it back by itself: Docker stopped, unmount, fsck, mount by UUID, Docker and the engine
-started again; if that fails twice it reboots the server (at most once an hour). Install it once, and again after it
+started again; if that fails twice it reboots the server (at most once every 10 minutes). Install it once, and again after it
 changes: `sudo ./scripts/install-disk-guard.sh`. Its log: `journalctl -u orus-disk-guard`; by hand: `orus-disk-guard --check`.
 
 ## Developing

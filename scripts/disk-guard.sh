@@ -8,14 +8,15 @@
 # Each run checks that the disk is mounted, read-write, still there, and that a small file can be written and read back
 # in time. After two failed checks in a row it repairs: stops Docker, unmounts, finds the disk by its UUID whatever its
 # name now, runs fsck, mounts it again, starts Docker (the containers with a restart policy come back) and restarts
-# Orus's engine. If the repair fails twice it reboots the server, at most once an hour so a missing disk does not loop.
+# Orus's engine. If the repair fails twice it reboots the server, at most once every 10 minutes so a missing disk does not loop
+# (meanwhile it keeps repairing every 30 seconds).
 #
 #   orus-disk-guard            check, and repair if needed
 #   orus-disk-guard --check    only say whether the disk is healthy (exit 0) or why not (exit 1)
 #
 # Settings (from /etc/default/orus-disk-guard): DISK_GUARD_MOUNT (/mnt/localtube), DISK_GUARD_USER (who runs the
 # engine), DISK_GUARD_STATE (/var/lib/orus-disk-guard), DISK_GUARD_TIMEOUT (seconds for the write test, 60),
-# DISK_GUARD_REBOOT (true: reboot when a repair fails twice).
+# DISK_GUARD_REBOOT (true: reboot when a repair fails twice), DISK_GUARD_REBOOT_EVERY (seconds between reboots, 600).
 set -u
 
 # shellcheck disable=SC1091
@@ -28,7 +29,7 @@ ENGINE_USER="${DISK_GUARD_USER:-}"
 # Checks in a row that must fail before repairing: one slow write under heavy load is not a dead disk
 FAILS_TO_REPAIR=2
 REPAIRS_TO_REBOOT=2
-REBOOT_EVERY=3600
+REBOOT_EVERY="${DISK_GUARD_REBOOT_EVERY:-600}"
 
 log() { echo "$*"; }
 
@@ -165,7 +166,7 @@ reboot_server() {
         return
     fi
     if [ $((now - last)) -lt "$REBOOT_EVERY" ]; then
-        log "Not rebooting: the guard already rebooted less than an hour ago; it will keep trying"
+        log "Not rebooting: the guard rebooted less than $((REBOOT_EVERY / 60)) minutes ago; it keeps trying to repair"
         return
     fi
     set_count last-reboot "$now"
