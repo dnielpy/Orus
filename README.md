@@ -44,6 +44,14 @@ The cache, its logs and the Steam login live in `CACHE_ROOT` (`/mnt/localtube/la
 
 Steam on a PC uses the cache when `lancache.steamcontent.com` resolves to the server's wired IP (`192.168.20.197`). The launcher does it from **Steam → Set-up guide** (Windows asks for administrator permission). By hand: add `192.168.20.197 lancache.steamcontent.com` to `C:\Windows\System32\drivers\etc\hosts` from an administrator Notepad, then run `ipconfig /flushdns`.
 
+## When the external disk drops
+
+The USB disk (`/mnt/localtube`: the cache and Docker's data) can drop off the bus under load and come back as another
+device (sda -> sdb); the old mount turns read-only and Docker and every container stop. `orus-disk-guard` (root, every
+30 seconds) finds it and brings it back by itself: Docker stopped, unmount, fsck, mount by UUID, Docker and the engine
+started again; if that fails twice it reboots the server (at most once an hour). Install it once, and again after it
+changes: `sudo ./scripts/install-disk-guard.sh`. Its log: `journalctl -u orus-disk-guard`; by hand: `orus-disk-guard --check`.
+
 ## Developing
 
 ```bash

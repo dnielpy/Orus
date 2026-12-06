@@ -1,0 +1,9 @@
+[Unit]
+Description=Orus disk guard (brings the external disk and Docker back when the USB disk drops)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orus-disk-guard
+# A repair waits for the disk, runs fsck and restarts Docker: give it time, but never forever
+TimeoutStartSec=30min
