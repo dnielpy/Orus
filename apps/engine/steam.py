@@ -92,6 +92,8 @@ FIRST_SLICE = "bytes=0-1048575"
 CHECK_BATCH = 2000
 CHECK_PAUSE_SECONDS = 2
 CHECK_TIMEOUT = 600
+CHECK_RETRY_SECONDS = 60
+CHECK_TRIES = 30
 CHECK_SCRIPT = 'i=0; for f; do [ -f "$f" ] || echo $i; i=$((i+1)); done'
 PREFILL_NETWORKS = (ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("127.0.0.0/8"))
 
@@ -518,20 +520,26 @@ class Steam:
         chunks = access.held_chunks()
         for start in range(0, len(chunks), CHECK_BATCH):
             batch = chunks[start : start + CHECK_BATCH]
-            result = self.run(
-                [
-                    "docker", "compose", "-f", "docker-compose.prod.yml", "--env-file", ".env.production",
-                    "exec", "-T", "lancache", "ionice", "-c3", "sh", "-c", CHECK_SCRIPT, "sh",
-                    *(cache_file(depot, key) for depot, key in batch),
-                ],
-                cwd=str(self.path),
-                timeout=CHECK_TIMEOUT,
-            )
-            if result.returncode != 0:
+            for _ in range(CHECK_TRIES):
+                result = self.run(
+                    [
+                        "docker", "compose", "-f", "docker-compose.prod.yml", "--env-file", ".env.production",
+                        "exec", "-T", "lancache", "ionice", "-c3", "sh", "-c", CHECK_SCRIPT, "sh",
+                        *(cache_file(depot, key) for depot, key in batch),
+                    ],
+                    cwd=str(self.path),
+                    timeout=CHECK_TIMEOUT,
+                )
+                if result.returncode == 0:
+                    break
+                print(f"cache check: lancache did not answer ({result.stderr.strip()[:200]}), trying again", flush=True)
+                time.sleep(CHECK_RETRY_SECONDS)
+            else:
                 return
             access.mark_gone([batch[int(line)] for line in result.stdout.split() if line.isdigit()])
             if start + CHECK_BATCH < len(chunks):
                 time.sleep(CHECK_PAUSE_SECONDS)
+        print(f"cache check: {len(chunks)} chunks, {len(access.gone)} no longer on the disk", flush=True)
 
     # --- Status -----------------------------------------------------------------------------------------------------
 

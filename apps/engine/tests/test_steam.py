@@ -560,3 +560,22 @@ def test_progress_while_retrying_the_failed_chunks_and_never_100_before_the_end(
     assert body["current"]["retry"] == {"attempt": 1, "percent": 12}
     assert body["current"]["percent"] == 99.9
     assert body["speed"]["eta_seconds"] is None
+
+
+def test_the_check_waits_for_lancache_to_answer(project, monkeypatch) -> None:
+    root = root_of(project)
+    lost = "cc" * 20
+    (root / "logs" / "access.log").write_text(access_line("172.25.0.1", datetime.now(UTC), 50, "MISS", lost, 571))
+    monkeypatch.setattr(steam, "CHECK_RETRY_SECONDS", 0)
+
+    class Restarting(FakeRun):
+        def __call__(self, args, cwd=None, timeout=30, env=None):
+            self.calls.append(args)
+            if len(self.calls) == 1:
+                return subprocess.CompletedProcess(args, 1, "", "container is restarting")
+            return subprocess.CompletedProcess(args, 0, "0\n", "")
+
+    access = steam.AccessLog(root / "logs")
+    steam.Steam(project, Restarting(), lambda path: {})._check_cache_files(access)
+
+    assert access.cached_bytes([571]) == 0
