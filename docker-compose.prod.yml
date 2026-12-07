@@ -106,7 +106,10 @@ services:
   # from the dashboard's button or a terminal), so they are already cached when a PC installs or updates them. Only runs with
   # `run`: the profile keeps `up -d` from starting it.
   prefill:
-    image: tpill90/steam-lancache-prefill:v3.7.2
+    image: orus/steam-lancache-prefill:3.7.2-skipcached
+    build:
+      context: https://github.com/dnielpy/steam-lancache-prefill.git#orus
+      dockerfile: Dockerfile.orus
     profiles: ["prefill"]
     # Finds the cache at localhost: this server does not resolve lancache.steamcontent.com to itself
     network_mode: host
@@ -117,6 +120,7 @@ services:
       TZ: UTC
       # The prefill's temporary data (manifests, and the library scan's app metadata) in /Cache, kept between runs
       XDG_CACHE_HOME: /Cache
+      LANCACHE_CACHE_DIR: /LancacheCache/cache
     volumes:
       # The Steam login and the chosen games (selectedAppsToPrefill.json)
       - type: bind
@@ -127,6 +131,12 @@ services:
       - type: bind
         source: ${CACHE_ROOT}/prefill-cache
         target: /Cache
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CACHE_ROOT}/cache
+        target: /LancacheCache
+        read_only: true
         bind:
           create_host_path: false
     logging: *logging

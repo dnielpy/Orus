@@ -35,10 +35,14 @@ echo "==> Pulling latest code"
 git pull --ff-only
 
 echo "==> Pulling images"
-compose --profile prefill pull postgres lancache prefill caddy
+compose pull postgres lancache caddy
 
-echo "==> Building the api and the web"
+echo "==> Building the api, the web and the prefill"
 compose build api web
+PREFILL_IMAGE=$(compose --profile prefill config --images prefill)
+if ! docker image inspect "$PREFILL_IMAGE" >/dev/null 2>&1; then
+    compose --profile prefill build prefill
+fi
 
 echo "==> Starting containers"
 compose up -d --wait --remove-orphans
