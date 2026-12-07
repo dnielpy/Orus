@@ -335,8 +335,16 @@ def worker() -> None:
         time.sleep(TICK_SECONDS)
 
 
+def check_cache_at_start() -> None:
+    try:
+        STEAM.access(STEAM.cache_root())
+    except SteamError:
+        pass
+
+
 def main() -> None:
     threading.Thread(target=worker, name="scheduler", daemon=True).start()
+    check_cache_at_start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     print(f"orus-engine on :{PORT}, {PROJECT}, queues {'on' if ACTIVE else 'off'}", flush=True)
