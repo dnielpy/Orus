@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -476,3 +477,57 @@ def test_chunks_that_still_failed_fail_the_game() -> None:
 
     assert tf2["result"] == "failed"
     assert "812 requests failed" in tf2["error"]
+
+
+def test_cache_file_is_where_lancache_keeps_the_chunks_first_slice() -> None:
+    path = steam.cache_file(2790690, bytes.fromhex("0f8bb111091ae45c398bf4389742ca3272031fdd"))
+    expected = hashlib.md5(
+        b"steam/depot/2790690/chunk/0f8bb111091ae45c398bf4389742ca3272031fddbytes=0-1048575"
+    ).hexdigest()
+    assert path == f"/data/cache/cache/{expected[-2:]}/{expected[-4:-2]}/{expected}"
+
+
+def test_bypassed_chunks_are_not_held_and_gone_ones_stop_counting(tmp_path) -> None:
+    now = datetime.now(UTC)
+    first, second, third = "11" * 20, "22" * 20, "33" * 20
+    (tmp_path / "access.log").write_text(
+        access_line("172.25.0.1", now, 100, "MISS", first, 571)
+        + access_line("172.25.0.1", now, 200, "HIT", second, 571)
+        + access_line("172.25.0.1", now, 400, "BYPASS", third, 571)
+    )
+    access = steam.AccessLog(tmp_path)
+    access.update()
+
+    assert access.cached_bytes([571]) == 300
+    access.mark_gone([(571, bytes.fromhex(first))])
+    assert access.cached_bytes([571]) == 200
+
+    with open(tmp_path / "access.log", "a") as file:
+        file.write(access_line("172.25.0.1", now, 100, "MISS", first, 571))
+    access.update()
+    assert access.cached_bytes([571]) == 300
+
+
+def test_the_check_marks_the_chunks_whose_files_are_gone(project) -> None:
+    root = root_of(project)
+    now = datetime.now(UTC)
+    kept, lost = "aa" * 20, "bb" * 20
+    (root / "logs" / "access.log").write_text(
+        access_line("172.25.0.1", now, 100, "MISS", kept, 571) + access_line("172.25.0.1", now, 50, "MISS", lost, 571)
+    )
+    lost_file = steam.cache_file(571, bytes.fromhex(lost))
+
+    class Check(FakeRun):
+        def __call__(self, args, cwd=None, timeout=30, env=None):
+            self.calls.append(args)
+            if "exec" in args:
+                paths = args[args.index("sh", args.index("-c")) + 1 :]
+                return subprocess.CompletedProcess(args, 0, f"{paths.index(lost_file)}\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+    run = Check()
+    access = steam.AccessLog(root / "logs")
+    steam.Steam(project, run, lambda path: {})._check_cache_files(access)
+
+    assert access.cached_bytes([571]) == 100
+    assert any("lancache" in call for call in run.calls)

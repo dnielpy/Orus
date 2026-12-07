@@ -453,10 +453,9 @@ class Scheduler:
             access = self.steam.access(root)
             if app.get("depots"):
                 # What the cache holds of the game: a resumed run's own bytes are mostly chunks it already had
-                got = access.cached_bytes(app["depots"])
+                reached = access.cached_bytes(app["depots"])
             else:
-                got = access.prefill_bytes(app["started_at"].timestamp(), finished + 1)
-            reached = max(reached, got)
+                reached = max(reached, access.prefill_bytes(app["started_at"].timestamp(), finished + 1))
         item["reached"] = reached
 
         if stopping in ("cancel", "remove"):

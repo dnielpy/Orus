@@ -20,6 +20,7 @@ standard library.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import ipaddress
 import json
 import os
@@ -85,6 +86,13 @@ ACCESS_LINE = re.compile(
 ACCESS_TIME = "%d/%b/%Y:%H:%M:%S %z"
 # A chunk of a depot: "GET /depot/2278284/chunk/2aeae2566c3fe89e16b81ed4792483af1ff010ee HTTP/1.1"
 CHUNK_REQUEST = re.compile(r"^GET /depot/(?P<depot>\d+)/chunk/(?P<chunk>[0-9a-fA-F]+)")
+CACHED = ("HIT", "MISS")
+CACHE_FILES = "/data/cache/cache"
+FIRST_SLICE = "bytes=0-1048575"
+CHECK_BATCH = 2000
+CHECK_PAUSE_SECONDS = 2
+CHECK_TIMEOUT = 600
+CHECK_SCRIPT = 'i=0; for f; do [ -f "$f" ] || echo $i; i=$((i+1)); done'
 PREFILL_NETWORKS = (ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("127.0.0.0/8"))
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
@@ -122,6 +130,11 @@ class SteamError(Exception):
 
 def iso(when: datetime | None) -> str | None:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if when else None
+
+
+def cache_file(depot: int, key: bytes) -> str:
+    digest = hashlib.md5(f"steam/depot/{depot}/chunk/{key.hex()}{FIRST_SLICE}".encode()).hexdigest()
+    return f"{CACHE_FILES}/{digest[-2:]}/{digest[-4:-2]}/{digest}"
 
 
 def parse_size(value: str | None) -> int | None:
@@ -316,6 +329,7 @@ class AccessLog:
         self.prefill_miss_seconds: dict[int, int] = defaultdict(int)
         # Depot -> chunk -> its size: what the cache holds of each depot the prefill went through
         self.chunks: dict[int, dict[bytes, int]] = defaultdict(dict)
+        self.gone: set[tuple[int, bytes]] = set()
 
     def add(self, line: str) -> None:
         match = ACCESS_LINE.match(line)
@@ -333,12 +347,14 @@ class AccessLog:
             if match["cache"] != "HIT":
                 self.prefill_miss_seconds[when] += size
             chunk = CHUNK_REQUEST.match(match["request"])
-            if chunk and match["status"] == "200":
+            if chunk and match["status"] == "200" and match["cache"] in CACHED:
                 try:
                     key = bytes.fromhex(chunk["chunk"])
                 except ValueError:
                     key = chunk["chunk"].encode()
-                held = self.chunks[int(chunk["depot"])]
+                depot = int(chunk["depot"])
+                self.gone.discard((depot, key))
+                held = self.chunks[depot]
                 # A transfer cut short may be logged smaller: the chunk is as big as its largest answer
                 held[key] = max(held.get(key, 0), size)
         elif match["cache"] == "HIT":
@@ -412,7 +428,21 @@ class AccessLog:
     def cached_bytes(self, depots: list[int]) -> int:
         """What the cache holds of these depots: each chunk the prefill got, once."""
         with self.lock:
-            return sum(sum(self.chunks[depot].values()) for depot in depots if depot in self.chunks)
+            return sum(
+                size
+                for depot in depots
+                if depot in self.chunks
+                for key, size in self.chunks[depot].items()
+                if (depot, key) not in self.gone
+            )
+
+    def held_chunks(self) -> list[tuple[int, bytes]]:
+        with self.lock:
+            return [(depot, key) for depot, held in self.chunks.items() for key in held if len(key) == 20]
+
+    def mark_gone(self, chunks: list[tuple[int, bytes]]) -> None:
+        with self.lock:
+            self.gone.update(chunks)
 
     def totals(self, now: float) -> dict[str, dict[str, int]]:
         windows = {"last_24h": now - 86400, "last_7d": now - STATS_DAYS * 86400}
@@ -474,7 +504,28 @@ class Steam:
         with self._lock:
             if self._access is None or self._access.logs_dir != root / "logs":
                 self._access = AccessLog(root / "logs")
+                threading.Thread(target=self._check_cache_files, args=(self._access,), daemon=True).start()
             return self._access
+
+    def _check_cache_files(self, access: AccessLog) -> None:
+        access.update()
+        chunks = access.held_chunks()
+        for start in range(0, len(chunks), CHECK_BATCH):
+            batch = chunks[start : start + CHECK_BATCH]
+            result = self.run(
+                [
+                    "docker", "compose", "-f", "docker-compose.prod.yml", "--env-file", ".env.production",
+                    "exec", "-T", "lancache", "ionice", "-c3", "sh", "-c", CHECK_SCRIPT, "sh",
+                    *(cache_file(depot, key) for depot, key in batch),
+                ],
+                cwd=str(self.path),
+                timeout=CHECK_TIMEOUT,
+            )
+            if result.returncode != 0:
+                return
+            access.mark_gone([batch[int(line)] for line in result.stdout.split() if line.isdigit()])
+            if start + CHECK_BATCH < len(chunks):
+                time.sleep(CHECK_PAUSE_SECONDS)
 
     # --- Status -----------------------------------------------------------------------------------------------------
 
@@ -685,9 +736,9 @@ class Steam:
         """The running run: the game it is on with its share downloaded, the ones after it, and the speed.
 
         Each game's size is the prefill's own ("Downloading 35.77 GiB from 85046 chunks"). What it has of it is what the
-        cache holds of the game's depots, each chunk once whichever run fetched it, and at least as far as the prefill
-        says it went ("Downloading..: 9%"): a resumed run walks again from the first chunk, which the cache serves at
-        once, so neither a run's own bytes nor what an earlier one reached tell it. The speed is what came from the
+        cache holds of the game's depots, each chunk once whichever run fetched it, less the chunks whose files are no
+        longer on the disk: a resumed run walks again from the first chunk, which the cache serves at once, so neither a
+        run's own bytes nor what an earlier one reached tell it. The speed is what came from the
         internet (the cache's misses) over the last 10 seconds, and on average since the game started: the chunks the
         cache serves back come from the disk, not over the house's connection."""
         carried = carried or {}
@@ -737,8 +788,6 @@ class Steam:
         total = current["bytes"]
         if current["depots"]:
             downloaded = access.cached_bytes(current["depots"])
-            if total and current["percent"] is not None:
-                downloaded = max(downloaded, round(total * current["percent"] / 100))
         else:
             # A log without its depots (an older prefill): this run's bytes, and what the earlier attempts reached
             downloaded = max(access.prefill_bytes(since), int(carried.get(current["name"], 0)))
