@@ -531,3 +531,32 @@ def test_the_check_marks_the_chunks_whose_files_are_gone(project) -> None:
 
     assert access.cached_bytes([571]) == 100
     assert any("lancache" in call for call in run.calls)
+
+
+def test_progress_while_retrying_the_failed_chunks_and_never_100_before_the_end(project) -> None:
+    root = root_of(project)
+    logged_in(project, [570])
+    app_info(project, 570, "Dota 2")
+    now = datetime.now(UTC).replace(microsecond=0)
+    started = now - timedelta(seconds=100)
+    log = root / "prefill-logs" / f"{started:%Y-%m-%d_%H%M%S}_download.log"
+    clock = started.strftime("%I:%M:%S %p").lstrip("0")
+    log.write_text(
+        f"[{clock}] Starting Dota 2\n[{clock}] Downloading 100.00 MiB from 2 chunks\n"
+        f"[{clock}] Depot 571 will download from CDN steampipe.akamaized.net\n"
+        "Downloading..: 100%\nRetrying  1..: 9%\nDownloading..: 100%\nRetrying  1..: 12%\n"
+    )
+    (root / "prefill-status.json").write_text(
+        json.dumps({"mode": "download", "app_ids": [570], "started_at": "x", "finished_at": None, "log_file": str(log)})
+    )
+    mib = 1024**2
+    lines = [access_line("172.25.0.1", now - timedelta(seconds=50), 50 * mib, "MISS", f"c{i}", 571) for i in range(2)]
+    lines += [access_line("172.25.0.1", now - timedelta(seconds=3), mib, "BYPASS", "zz", 571)]
+    (root / "logs" / "access.log").write_text("".join(lines))
+
+    body = make(project, FakeRun(RUNNING)).status()["prefill"]["progress"]
+
+    assert body["phase"] == "retrying"
+    assert body["current"]["retry"] == {"attempt": 1, "percent": 12}
+    assert body["current"]["percent"] == 99.9
+    assert body["speed"]["eta_seconds"] is None

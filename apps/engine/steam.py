@@ -108,6 +108,8 @@ FINISHED = re.compile(r"^Finished downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?
 DEPOT = re.compile(r"^Depot (?P<depot>\d+) will download")
 # The prefill's own progress through a game, a line without time: "Downloading..: 9%"
 PERCENT = re.compile(r"^Downloading\.*:\s*(?P<percent>\d{1,3})%")
+# After the first pass, the chunks that failed again, around the cache (?nocache=1, not kept): "Retrying  1..: 12%"
+RETRY = re.compile(r"^Retrying\s+(?P<attempt>\d+)\.*:\s*(?P<percent>\d{1,3})%")
 FAILED = re.compile(r"^Unexpected download error : (?P<error>.*?)(?:\s+Skipping app\.\.\.)?$")
 # Chunks that still failed after the prefill's own retries: the game did not finish (the run may still end with 0)
 CHUNKS_FAILED = re.compile(r"^Download failed!\s*(?P<error>.*)$")
@@ -199,6 +201,7 @@ def log_entries(text: str) -> Iterator[tuple[tuple[int, int, int] | None, str]]:
             and not line[0].isspace()
             and not line.startswith(("─", "━"))
             and not PERCENT.match(line)
+            and not RETRY.match(line)
         ):
             entries[-1][1] += line
             may_wrap = len(line) >= WRAP_MIN
@@ -255,6 +258,7 @@ def parse_run(text: str, started: datetime) -> dict[str, Any]:
                 "error": None,
                 "depots": [],
                 "percent": None,
+                "retry": None,
             }
             apps.append(current)
         elif current and (match := DEPOT.match(line)):
@@ -263,6 +267,8 @@ def parse_run(text: str, started: datetime) -> dict[str, Any]:
                 current["depots"].append(depot)
         elif current and (match := PERCENT.match(line)):
             current["percent"] = int(match["percent"])
+        elif current and (match := RETRY.match(line)):
+            current["retry"] = {"attempt": int(match["attempt"]), "percent": int(match["percent"])}
         elif current and (match := DOWNLOADING.match(line)):
             current["bytes"] = prefill_size(match["size"], match["unit"])
             current["chunks"] = int(match["chunks"])
@@ -797,14 +803,20 @@ class Steam:
         remaining = max(0, total - downloaded) if total else None
         # The average since the game started: the last seconds jump with each chunk
         rate = average_bps or now_bps
+        # After its first pass the prefill retries the chunks that failed around the cache: they add nothing to it
+        retry = current["retry"]
+        if retry:
+            body["phase"] = "retrying"
         body["current"] = {
             "name": current["name"],
             "app_id": next((i for i, n in names_by_id.items() if n == current["name"]), None),
             "started_at": iso(current["started_at"]),
             "total_bytes": total,
             "downloaded_bytes": min(downloaded, total) if total else downloaded,
-            "percent": round(min(100.0, downloaded / total * 100), 1) if total else None,
+            # Never 100% before the prefill says it finished
+            "percent": round(min(99.9, downloaded / total * 100), 1) if total else None,
             "chunks": current["chunks"],
+            "retry": retry,
         }
         cache_bps = (
             access.prefill_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
@@ -814,7 +826,8 @@ class Steam:
             "average_bytes_per_second": round(average_bps),
             # What the cache serves back to the prefill, from the disk: not the internet's
             "from_cache_bytes_per_second": round(max(0.0, cache_bps)),
-            "eta_seconds": round(remaining / rate) if remaining is not None and rate > 0 else None,
+            # The retries are not kept in the cache, and how many there are is not logged: no time left for them
+            "eta_seconds": round(remaining / rate) if remaining and rate > 0 and not retry else None,
         }
         return body
 

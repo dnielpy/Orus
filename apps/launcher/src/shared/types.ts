@@ -429,6 +429,8 @@ export interface SteamProgress {
     total_bytes: number | null
     downloaded_bytes: number
     percent: number | null
+    /** After the first pass: the prefill retries the chunks that failed, without keeping them in the cache */
+    retry?: { attempt: number; percent: number } | null
   } | null
   speed: { now_bytes_per_second: number; average_bytes_per_second: number; eta_seconds: number | null } | null
 }

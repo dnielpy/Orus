@@ -98,7 +98,7 @@ function CurrentRow({ status, size }: { status: SteamStatus; size: number | null
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-wider text-accent-bright">{stopping ? 'Pausing…' : current.kind === 'update' ? 'Updating now' : 'Downloading now'}</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent-bright">{stopping ? 'Pausing…' : progress?.phase === 'retrying' ? `Retrying the chunks that failed · ${live?.retry?.percent ?? 0}%` : current.kind === 'update' ? 'Updating now' : 'Downloading now'}</p>
               <h3 className="truncate font-display text-xl font-semibold sm:text-2xl">{live?.name ?? current.name}</h3>
             </div>
             <span className="shrink-0 font-display text-2xl font-semibold tabular-nums sm:text-3xl">{percent !== null ? `${Math.floor(percent)}%` : ''}</span>
