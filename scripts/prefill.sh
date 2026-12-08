@@ -27,6 +27,8 @@ SAVED_SELECTION="$CONFIG/selectedAppsToPrefill.saved.json"
 REQUEST="$CACHE_ROOT/prefill-request.json"
 STATUS="$CACHE_ROOT/prefill-status.json"
 JOB=orus-prefill-job
+MAX_THREADS=$(sed -n 's/^PREFILL_MAX_THREADS=//p' .env.production)
+MAX_THREADS=${MAX_THREADS:-6}
 
 # Only one at a time: the dashboard and a run from the terminal may overlap
 exec 9>"$CACHE_ROOT/prefill.lock"
@@ -109,7 +111,7 @@ if [ "$MODE" = scan ]; then
         'rm -rf /Cache/SteamPrefill/v1/Debugging*; exec /app/SteamPrefill prefill --all --no-download --debug --verbose --no-ansi' \
         >"$LOG" 2>&1 &
 else
-    compose run --rm -T --name "$JOB" prefill prefill --verbose --no-ansi >"$LOG" 2>&1 &
+    compose run --rm -T --name "$JOB" prefill prefill --verbose --no-ansi --max-threads "$MAX_THREADS" >"$LOG" 2>&1 &
 fi
 # In the background, so the trap runs as soon as systemd stops the service
 wait $!
