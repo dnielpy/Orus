@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from steam import LOGIN_ERRORS, SteamError, iso
+from steam import SteamError, iso, login_broken
 
 QUEUE_FILE = "queue.json"
 KINDS = ("updates", "games")
@@ -491,7 +491,7 @@ class Scheduler:
         text = ""
         if log and log.is_file():
             text = log.read_text(errors="replace")
-        if LOGIN_ERRORS.search(text):
+        if login_broken(text):
             state["blocked"] = "login"
             login = root / "prefill-config" / "account.config"
             state["login_mtime"] = login.stat().st_mtime if login.exists() else None
@@ -555,7 +555,7 @@ class Scheduler:
             log = Path(str(last.get("log_file", "")))
             if last.get("log_file") and log.is_file():
                 text = log.read_text(errors="replace")
-            if self.steam.internet(now)["online"] is not False and LOGIN_ERRORS.search(text):
+            if self.steam.internet(now)["online"] is not False and login_broken(text):
                 state["blocked"] = "login"
                 login = self.root() / "prefill-config" / "account.config"
                 state["login_mtime"] = login.stat().st_mtime if login.exists() else None

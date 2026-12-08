@@ -440,6 +440,22 @@ def test_a_failed_login_blocks_until_it_changes(steam) -> None:
     assert tick(s, steam) == "started"
 
 
+def test_steam_being_down_is_retried_not_blocked(steam) -> None:
+    s = make(steam)
+    s.enqueue("games", 570)
+    tick(s, steam)
+    steam.end(
+        [],
+        exit_code=1,
+        complete=False,
+        log_text="SteamLoginException: Unable to login to Steam : Service is unavailable",
+    )
+    tick(s, steam)
+
+    assert state(s)["blocked"] is None
+    assert state(s)["games"][0]["status"] == "retrying"
+
+
 # --- Library check --------------------------------------------------------------------------------------------------
 
 

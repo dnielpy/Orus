@@ -60,6 +60,14 @@ LOGIN_ERRORS = re.compile(
     r"Unable to retrieve user licenses",
     re.IGNORECASE,
 )
+STEAM_UNAVAILABLE = re.compile(
+    r"Service is unavailable|ServiceUnavailable|TryAnotherCM|Timeout connecting to Steam", re.IGNORECASE
+)
+
+
+def login_broken(text: str) -> bool:
+    return bool(LOGIN_ERRORS.search(text)) and not STEAM_UNAVAILABLE.search(text)
+
 
 # Lancache's sizes are nginx's: k, m, g, t in powers of 1024
 UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
