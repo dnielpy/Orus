@@ -13,6 +13,7 @@ A local game library for Windows. It finds the games installed on your PC, shows
 - **Skins.** Cinema (the default: full-screen art and a shelf of covers, keyboard friendly), Orus (the original) and Mosaic (light, tiled Home).
 - **Statistics and My hardware.** Your profile opens your stats (time per day for the last week, most played games) and a 3D model of a gaming PC with your real parts: turn it, click a part to zoom in and read its specs.
 - **System requirements.** Each game shows its minimum and recommended specs in a card that turns green, yellow or red depending on how your PC compares.
+- **Steam games start through Steam.** A game whose exe sits in a Steam library (`steamapps\common`) is started with `steam://rungameid/<appid>`, even when you picked the exe by hand: games like Call of Duty do nothing when their exe starts on its own.
 - **Minecraft.** Found in %APPDATA%\\.minecraft and started through SKlauncher (or the official launcher). Play time counts while the game runs, not while the launcher is open.
 - **Nintendo Switch games.** Turn it on under Emulated games: .nsp and .xci files show up in the library and start in your emulator (yuzu forks, Ryujinx). Covers and details come from RAWG and SteamGridDB once you add your free keys under *Settings, Covers and game details*.
 - **Your own folders.** Add any folder under *Locations*; turn any location on or off, or exclude a folder. Removing a game from the library excludes its folder so it never comes back.
@@ -64,7 +65,7 @@ Controllers must be exposed by Chromium's [Gamepad API with the standard mapping
 
 ## Publishing a release
 
-The launcher lives in the `dnielpy/Orus` monorepo, in `apps/launcher`. The version is set in `package.json` and `package-lock.json` (`2.1.1`). Installers are built by GitHub Actions on Windows, not on a Mac.
+The launcher lives in the `dnielpy/Orus` monorepo, in `apps/launcher`. The version is set in `package.json` and `package-lock.json` (`2.1.2`). Installers are built by GitHub Actions on Windows, not on a Mac.
 
 1. Bump the version in both files, commit and push to `main`. The [Launcher workflow](https://github.com/dnielpy/Orus/actions) builds the installer and keeps it as the `orus-windows` artifact. Test that installer on Windows over the previous version.
 2. Tag the tested commit with the same version and push the tag:
