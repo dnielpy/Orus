@@ -128,7 +128,7 @@ STARTING = re.compile(r"^Starting (?P<name>.+?)(?P<none>\s+No depots to download
 DOWNLOADING = re.compile(r"^Downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?i?B) from (?P<chunks>\d+) chunks")
 FINISHED = re.compile(r"^Finished downloading (?P<size>[\d.,]+) (?P<unit>[KMGT]?i?B) in ")
 # Which depots a game downloads: "Depot 1938092 will download from CDN fastly.cdn.steampipe.steamcontent.com"
-DEPOT = re.compile(r"^Depot (?P<depot>\d+) will download")
+DEPOT = re.compile(r"^(?:Depot (?P<depot>\d+) will download|Manifest \d+ for depot (?P<manifest_depot>\d+))")
 # The prefill's own progress through a game, a line without time: "Downloading..: 9%"
 PERCENT = re.compile(r"^Downloading\.*:\s*(?P<percent>\d{1,3})%")
 # After the first pass, the chunks that failed again, around the cache (?nocache=1, not kept): "Retrying  1..: 12%"
@@ -285,7 +285,7 @@ def parse_run(text: str, started: datetime) -> dict[str, Any]:
             }
             apps.append(current)
         elif current and (match := DEPOT.match(line)):
-            depot = int(match["depot"])
+            depot = int(match["depot"] or match["manifest_depot"])
             if depot not in current["depots"]:
                 current["depots"].append(depot)
         elif current and (match := PERCENT.match(line)):
@@ -986,12 +986,14 @@ class Steam:
                     "last_downloaded_at": None,
                     "_downloaded": None,
                     "_unavailable": False,
+                    "_depots": set(),
                 },
             )
 
         for run in runs:
             for app in run["apps"]:
                 entry = game(app["name"])
+                entry["_depots"].update(app["depots"])
                 if app["bytes"]:
                     entry["bytes"] = app["bytes"]
                 if app["result"] == "no_depots":
@@ -1000,6 +1002,12 @@ class Steam:
                     entry["_downloaded"] = app["finished_at"]
         scanned = {app["name"]: app for app in scan["apps"]} if scan else {}
         removed = self.removed(root)
+        # A game whose metadata the scan did not leave: its id from the manifest of a depot its run downloaded
+        manifest_apps = {depot: app_id for app_id, depots in self.manifests(root).items() for depot in depots}
+        for entry in games.values():
+            depots = entry.pop("_depots")
+            if not entry["app_id"]:
+                entry["app_id"] = next((manifest_apps[d] for d in sorted(depots) if d in manifest_apps), None)
         for entry in games.values():
             downloaded = entry.pop("_downloaded")
             unavailable = entry.pop("_unavailable")
@@ -1026,6 +1034,7 @@ class Steam:
                 game(name)["app_id"] = app_id
                 games[name].pop("_downloaded", None)
                 games[name].pop("_unavailable", None)
+                games[name].pop("_depots", None)
         deleting = self.deleting()
         for entry in games.values():
             entry["selected"] = entry["app_id"] in selected

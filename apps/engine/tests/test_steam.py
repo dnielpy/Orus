@@ -643,3 +643,17 @@ def test_deleting_a_game_removes_its_chunks_and_takes_it_off_the_server(project)
     dota = {app["name"]: app for app in engine.library()["apps"]}["Dota 2"]
     assert dota["state"] == "needs_download"
     assert dota["last_downloaded_at"] is None
+
+
+def test_a_game_without_metadata_gets_its_id_from_its_manifest(project) -> None:
+    root = root_of(project)
+    (root / "prefill-logs" / "2026-12-03_232000_download.log").write_text(
+        "[11:20:43 PM] Starting Bongo Cat\n[11:20:44 PM] Manifest 7041339746132244149 for depot 3419431\n"
+        "[11:20:45 PM] Downloading 87 MiB from 1020 chunks\n[11:21:00 PM] Finished downloading 87 MiB in 00:15 - 1 Mbit/s\n"
+        "[11:21:01 PM] Prefill complete!\n"
+    )
+    (root / "prefill-cache" / "SteamPrefill" / "v1" / "3419430_3419430_3419431_7041339746132244149.bin").write_bytes(b"x")
+
+    apps = make(project).library()["apps"]
+
+    assert [(app["name"], app["app_id"]) for app in apps] == [("Bongo Cat", 3419430)]

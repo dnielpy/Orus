@@ -203,16 +203,16 @@ function Queue({ status }: { status: SteamStatus }) {
   )
 }
 
-/** One line of a list: what it says on the left, the game's picture and name on the right. */
+/** One line of a list: the game's picture and name on the left, what it says on the right. */
 function GameRow({ art, name, children, actions }: { art: SteamArt | null | undefined; name: string; children: ReactNode; actions?: ReactNode }) {
   return (
-    <li className="flex flex-col-reverse gap-3 py-3 sm:flex-row sm:items-center sm:gap-5">
+    <li className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:gap-5">
+      <div className="flex min-w-0 shrink-0 items-center gap-3 sm:w-[300px]">
+        <Art src={art?.header} fallback={art?.cover} className="h-[54px] w-[116px] shrink-0 rounded-md" />
+        <span className="min-w-0 truncate font-semibold">{name}</span>
+      </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">{children}</div>
       {actions && <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>}
-      <div className="flex min-w-0 shrink-0 items-center gap-3 sm:w-[300px] sm:flex-row-reverse">
-        <Art src={art?.header} fallback={art?.cover} className="h-[54px] w-[116px] shrink-0 rounded-md" />
-        <span className="min-w-0 truncate font-semibold sm:text-right">{name}</span>
-      </div>
     </li>
   )
 }
@@ -254,7 +254,7 @@ function AppRow({ app, onPc }: { app: SteamApp; onPc: boolean }) {
         <>
           {canUpdate && !app.deleting && <RowButton label="Check for an update" disabled={busy !== null} onClick={() => void run('update', () => window.api.steam.enqueue('updates', app.app_id, true))} />}
           {inQueue && !downloading && <RowButton label="Take out of the queue" disabled={busy !== null} onClick={() => void run('remove', () => window.api.steam.remove(queued.id))} />}
-          <RowButton label={app.deleting || busy === 'delete' ? 'Deleting' : 'Delete'} danger disabled={busy !== null || Boolean(app.deleting) || downloading} onClick={() => void remove()} />
+          <RowButton label={app.deleting || busy === 'delete' ? 'Deleting' : 'Delete'} danger disabled={busy !== null || Boolean(app.deleting) || downloading || !app.app_id} onClick={() => void remove()} />
         </>
       }
     >
@@ -262,7 +262,6 @@ function AppRow({ app, onPc }: { app: SteamApp; onPc: boolean }) {
         <span className={`rounded-sm px-1.5 py-0.5 text-[11px] font-semibold ${tone}`}>{badge}</span>
         {onPc && <span className="rounded-sm bg-raised px-1.5 py-0.5 text-[11px]">On this PC</span>}
       </span>
-      <Detail label="Last update" value={app.last_downloaded_at ? formatDateTime(app.last_downloaded_at) : 'Not downloaded yet'} />
       <Detail label="Size" value={app.bytes ? formatBytes(app.bytes) : 'Not known yet'} />
       {app.delete_error && <span className="text-xs text-danger">Could not delete it: {app.delete_error}</span>}
     </GameRow>
@@ -480,7 +479,7 @@ function CacheUsed() {
 
 /** The Steam cache: what the server downloads, its queues, automatic updates and the account's games. */
 export function SteamView() {
-  const { account, steamStatus, steamError, loadSteam, openSettings } = useLauncher()
+  const { account, steamStatus, steamLibrary, steamError, loadSteam, openSettings } = useLauncher()
   const signedIn = account?.user != null
   const downloading = steamStatus?.current != null
 
@@ -490,6 +489,14 @@ export function SteamView() {
     const libraryTimer = setInterval(() => void loadSteam('library'), 60_000)
     return () => clearInterval(libraryTimer)
   }, [signedIn, loadSteam])
+
+  // While a game is being deleted from the cache, the list follows it closely so it leaves as soon as it is done
+  const deleting = steamLibrary?.apps.some((app) => app.deleting) ?? false
+  useEffect(() => {
+    if (!signedIn || !deleting) return
+    const timer = setInterval(() => void loadSteam('library'), 3_000)
+    return () => clearInterval(timer)
+  }, [signedIn, deleting, loadSteam])
 
   useEffect(() => {
     if (!signedIn) return
