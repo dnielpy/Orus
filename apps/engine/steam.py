@@ -49,6 +49,8 @@ SPEED_WINDOW_SECONDS = 10
 # Kept second by second for the progress of a run, that long at most
 PREFILL_SECONDS_KEPT = 2 * 86400
 STATS_DAYS = 7
+# A PC that asks nothing of a depot this long finished downloading it
+PC_SESSION_GAP_SECONDS = 15 * 60
 # Home Net's latest check (every 30 seconds: router, Nano, provider, 1.1.1.1) says whether there is internet
 INTERNET_URL = os.environ.get("STEAM_INTERNET_URL", "http://localhost:3003/connection/latest")
 INTERNET_CACHE_SECONDS = 10
@@ -83,6 +85,17 @@ SIZE_UNITS = {
     "GiB": 1024**3,
     "TiB": 1024**4,
 }
+
+# The depot manifests the prefill keeps: 570_570_381455_4134744771105492012.bin
+MANIFEST_NAME = re.compile(r"^(?P<app>\d+)_(?:\d+_)*(?P<depot>\d+)_(?P<manifest>\d+)\.bin$")
+# Each chunk in a manifest, as protobuf-net writes it: its SHA-1 in hex
+MANIFEST_CHUNK = re.compile(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+# Deletes the cache files it is given (inside Lancache, whose files they are) and says how many and how big
+DELETE_SCRIPT = 'my($n,$b)=(0,0);for(@ARGV){my $s=-s $_;if(defined $s&&unlink $_){$n++;$b+=$s}}print "$n $b\\n"'
+DELETE_BATCH = 2000
+REMOVED_FILE = "removed-games.json"
+PC_DOWNLOADS_FILE = "pc-downloads.json"
+PC_DOWNLOADS_KEPT = 100
 
 # Lancache's "cachelog" format:
 # [steam] 192.168.20.50 / - - - [03/Dec/2026:21:00:00 -0500] "GET /depot/... HTTP/1.1" 200 1048576 "-" "Valve/Steam
@@ -322,7 +335,31 @@ def parse_app_info(text: str) -> dict[str, Any] | None:
     kind = re.search(r'"type"\s+"(\w+)"', rest)
     if not name:
         return None
-    return {"app_id": int(app_id[1]), "name": name[1].replace('\\"', '"'), "type": (kind[1].lower() if kind else None)}
+    return {
+        "app_id": int(app_id[1]),
+        "name": name[1].replace('\\"', '"'),
+        "type": (kind[1].lower() if kind else None),
+        "depots": app_info_depots(text),
+    }
+
+
+def app_info_depots(text: str) -> list[int]:
+    """The ids of an app's depots: the numbered sections right inside its "depots" section."""
+    start = re.search(r'"depots"\s*\{', text)
+    if not start:
+        return []
+    depots: list[int] = []
+    depth = 1
+    for token in re.finditer(r'\{|\}|"(\d+)"\s*(?=\{)', text[start.end() :]):
+        if token[0] == "{":
+            depth += 1
+        elif token[0] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        elif depth == 1:
+            depots.append(int(token[1]))
+    return depots
 
 
 # --- Lancache's access.log ------------------------------------------------------------------------------------------
@@ -346,6 +383,11 @@ class AccessLog:
         # Depot -> chunk -> its size: what the cache holds of each depot the prefill went through
         self.chunks: dict[int, dict[bytes, int]] = defaultdict(dict)
         self.gone: set[tuple[int, bytes]] = set()
+        # Minute -> bytes the prefill got from the internet: an update's size, for jobs longer than the seconds kept
+        self.prefill_miss_minutes: dict[int, int] = defaultdict(int)
+        # What the PCs got from the cache, as sessions per (PC, depot): open ones, and those that ended
+        self.pc_open: dict[tuple[str, int], dict[str, Any]] = {}
+        self.pc_closed: list[dict[str, Any]] = []
 
     def add(self, line: str) -> None:
         match = ACCESS_LINE.match(line)
@@ -362,6 +404,7 @@ class AccessLog:
             self.prefill_seconds[when] += size
             if match["cache"] != "HIT":
                 self.prefill_miss_seconds[when] += size
+                self.prefill_miss_minutes[when // 60] += size
             chunk = CHUNK_REQUEST.match(match["request"])
             if chunk and match["status"] == "200" and match["cache"] in CACHED:
                 try:
@@ -373,12 +416,36 @@ class AccessLog:
                 held = self.chunks[depot]
                 # A transfer cut short may be logged smaller: the chunk is as big as its largest answer
                 held[key] = max(held.get(key, 0), size)
-        elif match["cache"] == "HIT":
-            bucket[0] += 1
-            bucket[2] += size
         else:
-            bucket[1] += 1
-            bucket[3] += size
+            if match["cache"] == "HIT":
+                bucket[0] += 1
+                bucket[2] += size
+            else:
+                bucket[1] += 1
+                bucket[3] += size
+            chunk = CHUNK_REQUEST.match(match["request"])
+            if chunk:
+                self._pc_chunk(match["client"], int(chunk["depot"]), when, size, match["cache"] == "HIT")
+
+    def _pc_chunk(self, client: str, depot: int, when: int, size: int, hit: bool) -> None:
+        """A chunk a PC got: it goes on that PC's session for the depot, or starts a new one after a long pause."""
+        key = (client, depot)
+        session = self.pc_open.get(key)
+        if session and when - session["end"] > PC_SESSION_GAP_SECONDS:
+            self.pc_closed.append(self.pc_open.pop(key))
+            session = None
+        if session is None:
+            session = {"client": client, "depot": depot, "start": when, "end": when, "bytes": 0, "hit_bytes": 0}
+            self.pc_open[key] = session
+        session["end"] = max(session["end"], when)
+        session["bytes"] += size
+        if hit:
+            session["hit_bytes"] += size
+
+    def pc_sessions(self) -> list[dict[str, Any]]:
+        """The PCs' downloads through the cache, one per PC and depot, the ones still going included."""
+        with self.lock:
+            return [dict(session) for session in [*self.pc_closed, *self.pc_open.values()]]
 
     def update(self, now: float | None = None) -> bool:
         """Reads what was added since the last time; the first time also the rotated logs of the last 7 days."""
@@ -417,6 +484,11 @@ class AccessLog:
         oldest_minute = int(now - STATS_DAYS * 86400) // 60
         for minute in [m for m in self.minutes if m < oldest_minute]:
             del self.minutes[minute]
+        for minute in [m for m in self.prefill_miss_minutes if m < oldest_minute]:
+            del self.prefill_miss_minutes[minute]
+        # The PCs' sessions are kept on disk by the engine; in memory, only the last 7 days
+        oldest = now - STATS_DAYS * 86400
+        self.pc_closed = [session for session in self.pc_closed if session["end"] >= oldest]
         oldest_second = int(now - PREFILL_SECONDS_KEPT)
         for seconds in (self.prefill_seconds, self.prefill_miss_seconds):
             if seconds and min(seconds) < oldest_second:
@@ -440,6 +512,18 @@ class AccessLog:
                 for second, size in self.prefill_miss_seconds.items()
                 if second >= since and (until is None or second < until)
             )
+
+    def prefill_internet_bytes_by_minute(self, since: float, until: float) -> int:
+        """What the prefill got from the internet between two times, minute by minute (kept 7 days)."""
+        first, last = int(since) // 60, int(until) // 60
+        with self.lock:
+            return sum(size for minute, size in self.prefill_miss_minutes.items() if first <= minute <= last)
+
+    def forget_depots(self, depots: list[int]) -> None:
+        """The cache no longer holds these depots (a game deleted from it)."""
+        with self.lock:
+            for depot in depots:
+                self.chunks.pop(depot, None)
 
     def cached_bytes(self, depots: list[int]) -> int:
         """What the cache holds of these depots: each chunk the prefill got, once."""
@@ -499,6 +583,8 @@ class Steam:
         self._runs: dict[str, tuple[tuple[float, int], dict[str, Any]]] = {}
         self._infos: tuple[float, dict[int, dict[str, Any]]] | None = None
         self._internet: tuple[float, dict[str, Any]] | None = None
+        # Games being deleted from the cache right now: app id -> when it started, or what went wrong
+        self._deleting: dict[int, dict[str, Any]] = {}
 
     # --- Settings ---------------------------------------------------------------------------------------------------
 
@@ -913,9 +999,16 @@ class Steam:
                 if run["mode"] == "download" and app["result"] == "downloaded":
                     entry["_downloaded"] = app["finished_at"]
         scanned = {app["name"]: app for app in scan["apps"]} if scan else {}
+        removed = self.removed(root)
         for entry in games.values():
             downloaded = entry.pop("_downloaded")
             unavailable = entry.pop("_unavailable")
+            gone = removed.get(entry["app_id"]) if entry["app_id"] else None
+            if gone and downloaded and iso(downloaded) <= gone:
+                # Deleted from the cache after its last download: not on the server until it is downloaded again
+                entry["last_downloaded_at"] = None
+                entry["state"] = "unavailable" if unavailable else "needs_download"
+                continue
             entry["last_downloaded_at"] = iso(downloaded)
             listed = scanned.get(entry["name"])
             if listed and listed["result"] == "no_depots" or (not scan and unavailable):
@@ -933,8 +1026,12 @@ class Steam:
                 game(name)["app_id"] = app_id
                 games[name].pop("_downloaded", None)
                 games[name].pop("_unavailable", None)
+        deleting = self.deleting()
         for entry in games.values():
             entry["selected"] = entry["app_id"] in selected
+            job = deleting.get(entry["app_id"])
+            entry["deleting"] = bool(job) and job["error"] is None
+            entry["delete_error"] = job["error"] if job else None
         apps = sorted(games.values(), key=lambda entry: entry["name"].lower())
         return {
             "scanned_at": iso(scan["started_at"]) if scan else None,
@@ -943,6 +1040,196 @@ class Steam:
             "selected_ids": sorted(selected),
             "selected_bytes": sum(entry["bytes"] or 0 for entry in apps if entry["selected"]),
         }
+
+    # --- Deleting a game from the cache ------------------------------------------------------------------------------
+
+    def manifests(self, root: Path) -> dict[int, dict[int, list[Path]]]:
+        """The depot manifests the prefill kept: app id -> depot -> its manifests (one per version it downloaded).
+        Named <app>_<app or package>_<depot>_<manifest>.bin."""
+        folder = root / "prefill-cache" / "SteamPrefill" / "v1"
+        found: dict[int, dict[int, list[Path]]] = defaultdict(lambda: defaultdict(list))
+        try:
+            paths = list(folder.iterdir())
+        except OSError:
+            return {}
+        for path in paths:
+            match = MANIFEST_NAME.match(path.name)
+            if match:
+                found[int(match["app"])][int(match["depot"])].append(path)
+        return found
+
+    def depot_apps(self, root: Path) -> dict[int, int]:
+        """Which game each depot belongs to, from the manifests, the apps' metadata and the prefill's logs."""
+        infos = self.app_infos(root)
+        owner: dict[int, int] = {}
+        for app_id, info in infos.items():
+            # Games first: a DLC or a tool shares the depots of its game
+            if info.get("type") == "game":
+                for depot in info.get("depots") or []:
+                    owner.setdefault(depot, app_id)
+        ids_by_name = {info["name"]: app_id for app_id, info in infos.items()}
+        for run in self.runs(root):
+            for app in run["apps"]:
+                app_id = ids_by_name.get(app["name"])
+                if app_id:
+                    for depot in app["depots"]:
+                        owner[depot] = app_id
+        for app_id, depots in self.manifests(root).items():
+            for depot in depots:
+                owner.setdefault(depot, app_id)
+        return owner
+
+    def removed(self, root: Path) -> dict[int, str]:
+        """The games deleted from the cache, and when."""
+        try:
+            saved = json.loads((root / REMOVED_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        return {int(app_id): at for app_id, at in saved.items() if str(app_id).isdigit()}
+
+    def deleting(self) -> dict[int, dict[str, Any]]:
+        with self._lock:
+            return {app_id: dict(job) for app_id, job in self._deleting.items()}
+
+    def delete_game(self, app_id: int, keep_depots: set[int]) -> dict[str, Any]:
+        """Deletes a game's chunks from the cache, in the background: every chunk of every version the prefill
+        downloaded (its manifests list them), except the depots other games on the server share."""
+        root = self.cache_root()
+        manifests = self.manifests(root).get(app_id, {})
+        depots = {depot for depot, owner in self.depot_apps(root).items() if owner == app_id} | set(manifests)
+        depots -= keep_depots
+        if not depots:
+            raise SteamError(409, "The server does not know which files in the cache are this game's")
+        with self._lock:
+            if app_id in self._deleting and self._deleting[app_id].get("error") is None:
+                return {"status": "deleting"}
+            job = {"started_at": iso(datetime.now(UTC)), "error": None, "files": 0, "bytes": 0}
+            self._deleting[app_id] = job
+        threading.Thread(
+            target=self._delete, args=(root, app_id, sorted(depots), manifests, job), daemon=True
+        ).start()
+        return {"status": "deleting", "depots": sorted(depots)}
+
+    def _delete(
+        self, root: Path, app_id: int, depots: list[int], manifests: dict[int, list[Path]], job: dict[str, Any]
+    ) -> None:
+        try:
+            files: set[str] = set()
+            for depot in depots:
+                for path in manifests.get(depot, []):
+                    try:
+                        data = path.read_bytes()
+                    except OSError:
+                        continue
+                    for chunk in MANIFEST_CHUNK.findall(data):
+                        files.add(cache_file(depot, bytes.fromhex(chunk.decode().lower())))
+            # And the chunks the access log saw, in case a manifest is gone
+            access = self.access(root)
+            for depot, key in access.held_chunks():
+                if depot in depots:
+                    files.add(cache_file(depot, key))
+            ordered = sorted(files)
+            for start in range(0, len(ordered), DELETE_BATCH):
+                result = self.run(
+                    [
+                        "docker", "compose", "-f", "docker-compose.prod.yml", "--env-file", ".env.production",
+                        "exec", "-T", "lancache", "ionice", "-c3", "perl", "-e", DELETE_SCRIPT,
+                        *ordered[start : start + DELETE_BATCH],
+                    ],
+                    cwd=str(self.path),
+                    timeout=CHECK_TIMEOUT,
+                )
+                if result.returncode != 0:
+                    raise SteamError(502, (result.stderr.strip().splitlines() or ["The cache did not answer"])[-1])
+                numbers = result.stdout.split()
+                if len(numbers) == 2 and all(n.isdigit() for n in numbers):
+                    with self._lock:
+                        job["files"] += int(numbers[0])
+                        job["bytes"] += int(numbers[1])
+            access.forget_depots(depots)
+            removed = self.removed(root)
+            removed[app_id] = iso(datetime.now(UTC))
+            tmp = root / f"{REMOVED_FILE}.tmp"
+            tmp.write_text(json.dumps({str(key): value for key, value in removed.items()}))
+            os.replace(tmp, root / REMOVED_FILE)
+            print(f"deleted app {app_id}: {job['files']} files, {job['bytes']} bytes, depots {depots}", flush=True)
+            with self._lock:
+                self._deleting.pop(app_id, None)
+        except Exception as err:  # noqa: BLE001 - shown on the game instead of lost in a thread
+            with self._lock:
+                job["error"] = getattr(err, "detail", None) or f"{type(err).__name__}: {err}"
+
+    # --- What the PCs got from the cache -------------------------------------------------------------------------
+
+    def pc_downloads(self, now: float | None = None) -> list[dict[str, Any]]:
+        """What the PCs downloaded through the cache, one entry per PC and game, newest first. The ones that ended
+        are kept in CACHE_ROOT/pc-downloads.json, so they outlive the access log's 7 days."""
+        now = time.time() if now is None else now
+        root = self.cache_root()
+        access = self.access(root)
+        access.update(now)
+        owners = self.depot_apps(root)
+        names = {app_id: info["name"] for app_id, info in self.app_infos(root).items()}
+        # The depot sessions of one PC and game, close in time, are one download
+        merged: list[dict[str, Any]] = []
+        for session in sorted(access.pc_sessions(), key=lambda s: (s["client"], s["start"])):
+            app_id = owners.get(session["depot"])
+            key = (session["client"], app_id if app_id else f"depot {session['depot']}")
+            last = next((m for m in reversed(merged) if m["_key"] == key), None)
+            if last and session["start"] - last["_end"] <= PC_SESSION_GAP_SECONDS:
+                last["_end"] = max(last["_end"], session["end"])
+                last["bytes"] += session["bytes"]
+                last["hit_bytes"] += session["hit_bytes"]
+                continue
+            merged.append(
+                {
+                    "_key": key,
+                    "_start": session["start"],
+                    "_end": session["end"],
+                    "client": session["client"],
+                    "app_id": app_id,
+                    "name": names.get(app_id) if app_id else None,
+                    "depot": None if app_id else session["depot"],
+                    "bytes": session["bytes"],
+                    "hit_bytes": session["hit_bytes"],
+                }
+            )
+        live = []
+        for entry in merged:
+            start, end = entry.pop("_start"), entry.pop("_end")
+            entry.pop("_key")
+            entry.update(
+                id=f"{entry['client']}-{entry['app_id'] or entry['depot']}-{start}",
+                started_at=iso(datetime.fromtimestamp(start, UTC)),
+                finished_at=iso(datetime.fromtimestamp(end, UTC)),
+                active=now - end <= PC_SESSION_GAP_SECONDS,
+            )
+            if not entry["name"]:
+                entry["name"] = f"Depot {entry['depot']}" if entry["depot"] else "A game"
+            live.append(entry)
+        path = root / PC_DOWNLOADS_FILE
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            saved = []
+        by_id = {entry["id"]: entry for entry in saved if isinstance(entry, dict) and "id" in entry}
+        changed = False
+        for entry in live:
+            if entry["active"]:
+                continue
+            if by_id.get(entry["id"]) != entry:
+                by_id[entry["id"]] = entry
+                changed = True
+        if changed:
+            kept = sorted(by_id.values(), key=lambda e: e["started_at"], reverse=True)[:PC_DOWNLOADS_KEPT]
+            tmp = root / f"{PC_DOWNLOADS_FILE}.tmp"
+            tmp.write_text(json.dumps(kept))
+            os.replace(tmp, path)
+            by_id = {entry["id"]: entry for entry in kept}
+        for entry in live:
+            if entry["active"]:
+                by_id[entry["id"]] = entry
+        return sorted(by_id.values(), key=lambda e: e["started_at"], reverse=True)[:PC_DOWNLOADS_KEPT]
 
     # --- Internet -----------------------------------------------------------------------------------------------------
 

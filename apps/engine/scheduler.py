@@ -69,6 +69,8 @@ def empty_state() -> dict[str, Any]:
         # "login" when the saved Steam login stopped working: nothing starts until it changes
         "blocked": None,
         "login_mtime": None,
+        # The last download or update of each game that brought something: app id -> when it ran and its size
+        "latest": {},
     }
 
 
@@ -290,6 +292,7 @@ class Scheduler:
             # The one queue, in the order it runs: updates, then games
             "queue": [*state["updates"], *state["games"]],
             "history": state["history"][:20],
+            "latest_updates": self.latest_updates(state),
             "settings": state["settings"],
             "last_check": state["last_check"],
             "next_check_at": self.next_check_at(state, now),
@@ -394,7 +397,13 @@ class Scheduler:
                 return "busy"
             self._failed(state, item, err.detail, now)
             return "failed"
-        state["current"] = {**item, "started_at": now_iso(now), "stopping": None, "retry_at": None}
+        state["current"] = {
+            **item,
+            "started_at": now_iso(now),
+            "first_started_at": item.get("first_started_at") or now_iso(now),
+            "stopping": None,
+            "retry_at": None,
+        }
         return "started"
 
     def _follow(self, state: dict[str, Any], current: dict[str, Any], now: float) -> str:
@@ -457,6 +466,11 @@ class Scheduler:
             else:
                 reached = max(reached, access.prefill_bytes(app["started_at"].timestamp(), finished + 1))
         item["reached"] = reached
+        # What this run brought from the internet: over its pauses and retries, the update's size
+        run_started = ts(current.get("started_at"))
+        if run_started is not None:
+            item["internet_bytes"] = item.get("internet_bytes", 0) + self._internet_bytes(run_started, now)
+            current["internet_bytes"] = item["internet_bytes"]
 
         if stopping in ("cancel", "remove"):
             self._history(state, current, "cancelled", app, now)
@@ -532,22 +546,69 @@ class Scheduler:
         reason: str | None = None,
     ) -> None:
         started = ts(item.get("started_at"))
-        state["history"].insert(
-            0,
-            {
-                "id": item["id"],
-                "app_id": item.get("app_id"),
+        entry = {
+            "id": item["id"],
+            "app_id": item.get("app_id"),
+            "name": item.get("name"),
+            "kind": item.get("kind"),
+            "result": result,
+            "bytes": (app or {}).get("bytes"),
+            "started_at": item.get("started_at"),
+            "first_started_at": item.get("first_started_at") or item.get("started_at"),
+            "finished_at": now_iso(now),
+            "duration_seconds": int(now - started) if started else None,
+            "downloaded_bytes": item.get("internet_bytes"),
+            "reason": reason,
+        }
+        state["history"].insert(0, entry)
+        del state["history"][HISTORY:]
+        if result == "done" and entry["app_id"]:
+            state["latest"][str(entry["app_id"])] = {
+                "app_id": entry["app_id"],
+                "name": entry["name"],
+                "kind": entry["kind"],
+                "started_at": entry["first_started_at"],
+                "finished_at": entry["finished_at"],
+                "downloaded_bytes": entry["downloaded_bytes"],
+                "game_bytes": entry["bytes"],
+            }
+
+    def _internet_bytes(self, since: float, until: float) -> int:
+        """What the prefill got from the internet between two times."""
+        access = self.steam.access(self.root())
+        access.update(until)
+        return access.prefill_internet_bytes_by_minute(since, until)
+
+    def latest_updates(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        """The last download or update of each game, newest first. Jobs from before they were recorded come from the
+        history, with their size from the access log while it still covers them."""
+        latest = {int(app_id): dict(entry) for app_id, entry in state["latest"].items()}
+        access = None
+        for item in reversed(state["history"]):
+            app_id = item.get("app_id")
+            if item.get("result") != "done" or not app_id:
+                continue
+            known = latest.get(app_id)
+            if known and (known["finished_at"] or "") >= (item.get("finished_at") or ""):
+                continue
+            size = item.get("downloaded_bytes")
+            started, finished = ts(item.get("started_at")), ts(item.get("finished_at"))
+            if size is None and started and finished and time.time() - started < 7 * 86400:
+                try:
+                    access = access or self.steam.access(self.root())
+                    size = access.prefill_internet_bytes_by_minute(started, finished)
+                except (AttributeError, SteamError):
+                    size = None
+            latest[app_id] = {
+                "app_id": app_id,
                 "name": item.get("name"),
                 "kind": item.get("kind"),
-                "result": result,
-                "bytes": (app or {}).get("bytes"),
-                "started_at": item.get("started_at"),
-                "finished_at": now_iso(now),
-                "duration_seconds": int(now - started) if started else None,
-                "reason": reason,
-            },
-        )
-        del state["history"][HISTORY:]
+                "started_at": item.get("first_started_at") or item.get("started_at"),
+                "finished_at": item.get("finished_at"),
+                "downloaded_bytes": size,
+                "game_bytes": item.get("bytes"),
+            }
+        return sorted(latest.values(), key=lambda entry: entry["finished_at"] or "", reverse=True)
 
     def _scan_done(self, state: dict[str, Any], last: dict[str, Any], run: dict[str, Any] | None, now: float) -> None:
         if not run or not run.get("complete") or last.get("exit_code") not in (0, None):

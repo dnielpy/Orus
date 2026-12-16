@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { SteamApp, SteamAppState, SteamQueueItem, SteamStatus } from '@shared/types'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import type { SteamApp, SteamAppState, SteamArt, SteamPcDownload, SteamQueueItem, SteamStatus } from '@shared/types'
 import { steamAppIdOf } from '@shared/steamGame'
-import { formatBytes, formatDateTime, formatDuration, formatRelative, formatSpeed } from '../format'
+import { formatBytes, formatDateTime, formatDuration, formatSpeed } from '../format'
 import { isWeb } from '../platform'
 import { errorMessage, useLauncher } from '../store'
 
@@ -203,45 +203,69 @@ function Queue({ status }: { status: SteamStatus }) {
   )
 }
 
-function AppTile({ app, onPc }: { app: SteamApp; onPc: boolean }) {
+/** One line of a list: what it says on the left, the game's picture and name on the right. */
+function GameRow({ art, name, children, actions }: { art: SteamArt | null | undefined; name: string; children: ReactNode; actions?: ReactNode }) {
+  return (
+    <li className="flex flex-col-reverse gap-3 py-3 sm:flex-row sm:items-center sm:gap-5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">{children}</div>
+      {actions && <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>}
+      <div className="flex min-w-0 shrink-0 items-center gap-3 sm:w-[300px] sm:flex-row-reverse">
+        <Art src={art?.header} fallback={art?.cover} className="h-[54px] w-[116px] shrink-0 rounded-md" />
+        <span className="min-w-0 truncate font-semibold sm:text-right">{name}</span>
+      </div>
+    </li>
+  )
+}
+
+function Detail({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="flex gap-2">
+      <span className="w-24 shrink-0 text-muted">{label}</span>
+      <span className="min-w-0 truncate tabular-nums">{value}</span>
+    </span>
+  )
+}
+
+function AppRow({ app, onPc }: { app: SteamApp; onPc: boolean }) {
+  const { confirm } = useLauncher()
   const { busy, run } = useAction()
   const queued = app.queue
   const inQueue = queued !== null
-  const canDownload = !inQueue && (app.state === 'needs_download' || app.state === 'unknown')
+  const downloading = queued?.where === 'current'
   const canUpdate = !inQueue && (app.state === 'up_to_date' || app.state === 'downloaded')
+  const badge = app.deleting ? 'Deleting…' : downloading ? 'Downloading' : inQueue ? 'In queue' : STATE_LABELS[app.state]
+  const tone = app.deleting ? 'bg-danger/20 text-danger' : inQueue ? 'bg-accent-bright text-black' : STATE_COLORS[app.state]
+
+  async function remove() {
+    const ok = await confirm({
+      title: `Delete ${app.name} from the server?`,
+      message: `Its files${app.bytes ? ` (${formatBytes(app.bytes)})` : ''} are deleted from the Lancache disk${inQueue ? ' and it leaves the queue' : ''}. The server stops updating it, and a PC that installs it afterwards downloads it from the internet.\n\nYou can add it again with Add a game.`,
+      confirmLabel: 'Delete from the server',
+      danger: true
+    })
+    if (ok) await run('delete', () => window.api.steam.deleteGame(app.app_id))
+  }
 
   return (
-    <div className="group flex flex-col">
-      <div className="relative aspect-[2/3] overflow-hidden rounded-md bg-surface ring-accent-bright transition-[box-shadow,transform] duration-150 group-hover:scale-[1.02] group-hover:ring-2">
-        <Art src={app.art?.cover} fallback={app.art?.header} className="absolute inset-0 h-full w-full" />
-        <span className={`absolute left-2 top-2 rounded-sm px-1.5 py-0.5 text-[11px] font-semibold ${inQueue ? 'bg-accent-bright text-black' : STATE_COLORS[app.state]}`}>
-          {queued?.where === 'current' ? 'Downloading' : inQueue ? 'In queue' : STATE_LABELS[app.state]}
-        </span>
-        {onPc && <span className="absolute right-2 top-2 rounded-sm bg-black/70 px-1.5 py-0.5 text-[11px] text-white">On this PC</span>}
-        <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-2 pt-10 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-          {canDownload && (
-            <button type="button" disabled={busy !== null} onClick={() => void run('download', () => window.api.steam.enqueue('games', app.app_id))} className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-bright hover:text-black">
-              Download to server
-            </button>
-          )}
-          {canUpdate && (
-            <button type="button" disabled={busy !== null} onClick={() => void run('update', () => window.api.steam.enqueue('updates', app.app_id, true))} className="rounded-md bg-raised px-3 py-1.5 text-xs hover:bg-line">
-              Check for an update
-            </button>
-          )}
-          {inQueue && queued.where !== 'current' && (
-            <button type="button" disabled={busy !== null} onClick={() => void run('remove', () => window.api.steam.remove(queued.id))} className="rounded-md bg-raised px-3 py-1.5 text-xs hover:bg-line">
-              Take out of the queue
-            </button>
-          )}
-        </div>
-      </div>
-      <span className="mt-2 line-clamp-2 text-sm leading-snug">{app.name}</span>
-      <span className="text-xs text-muted">
-        {app.bytes ? formatBytes(app.bytes) : ''}
-        {app.last_downloaded_at ? `${app.bytes ? ', ' : ''}updated ${formatRelative(app.last_downloaded_at).toLowerCase()}` : ''}
+    <GameRow
+      art={app.art}
+      name={app.name}
+      actions={
+        <>
+          {canUpdate && !app.deleting && <RowButton label="Check for an update" disabled={busy !== null} onClick={() => void run('update', () => window.api.steam.enqueue('updates', app.app_id, true))} />}
+          {inQueue && !downloading && <RowButton label="Take out of the queue" disabled={busy !== null} onClick={() => void run('remove', () => window.api.steam.remove(queued.id))} />}
+          <RowButton label={app.deleting || busy === 'delete' ? 'Deleting' : 'Delete'} danger disabled={busy !== null || Boolean(app.deleting) || downloading} onClick={() => void remove()} />
+        </>
+      }
+    >
+      <span className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-sm px-1.5 py-0.5 text-[11px] font-semibold ${tone}`}>{badge}</span>
+        {onPc && <span className="rounded-sm bg-raised px-1.5 py-0.5 text-[11px]">On this PC</span>}
       </span>
-    </div>
+      <Detail label="Last update" value={app.last_downloaded_at ? formatDateTime(app.last_downloaded_at) : 'Not downloaded yet'} />
+      <Detail label="Size" value={app.bytes ? formatBytes(app.bytes) : 'Not known yet'} />
+      {app.delete_error && <span className="text-xs text-danger">Could not delete it: {app.delete_error}</span>}
+    </GameRow>
   )
 }
 
@@ -356,34 +380,100 @@ function Library() {
       ) : apps.length === 0 ? (
         <p className="text-sm text-muted">No games match.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-x-3 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 gap-y-6">
+        <ul className="flex flex-col divide-y divide-line rounded-lg bg-surface px-4 sm:px-5">
           {apps.map((app) => (
-            <AppTile key={app.app_id} app={app} onPc={onPc.has(app.app_id)} />
+            <AppRow key={app.app_id} app={app} onPc={onPc.has(app.app_id)} />
           ))}
-        </div>
+        </ul>
       )}
       {adding && <AddGames onClose={() => setAdding(false)} />}
     </section>
   )
 }
 
-function History({ status }: { status: SteamStatus }) {
-  if (status.history.length === 0) return null
-  const results: Record<string, string> = { done: 'Downloaded', up_to_date: 'Already up to date', updated: 'Updated', cancelled: 'Stopped', failed: 'Failed' }
+/** The last download or update of each game: when it started and ended, and what it brought from the internet. */
+function LatestUpdates({ status }: { status: SteamStatus }) {
+  const updates = status.latest_updates ?? []
   return (
-    <section className="flex flex-col gap-3 rounded-lg bg-surface px-5 py-4">
-      <h3 className="font-semibold">Recently</h3>
-      <ul className="flex flex-col divide-y divide-line">
-        {status.history.slice(0, 8).map((item) => (
-          <li key={item.id} className="flex items-center justify-between gap-4 py-2 text-sm">
-            <span className="min-w-0 truncate">{item.name}</span>
-            <span className="shrink-0 text-xs text-muted">
-              {results[item.result] ?? item.result}
-              {item.bytes ? `, ${formatBytes(item.bytes)}` : ''}, {formatRelative(item.finished_at)}
-            </span>
-          </li>
-        ))}
-      </ul>
+    <section className="flex flex-col gap-2 rounded-lg bg-surface px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-display text-xl font-semibold">Latest updates</h2>
+        <p className="text-sm text-muted">The last time the server downloaded each game</p>
+      </div>
+      {updates.length === 0 ? (
+        <p className="py-2 text-sm text-muted">No updates recorded yet.</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-line">
+          {updates.map((item) => (
+            <GameRow key={item.app_id} art={item.art} name={item.name}>
+              <span className="text-xs font-semibold uppercase tracking-wider text-accent-bright">{item.kind === 'update' ? 'Update' : 'Download'}</span>
+              <Detail label="Started" value={formatDateTime(item.started_at)} />
+              <Detail label="Finished" value={formatDateTime(item.finished_at)} />
+              <Detail label="Size" value={item.downloaded_bytes != null ? formatBytes(item.downloaded_bytes) : 'Not known'} />
+            </GameRow>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/** When a PC got a game from the server's cache: when it started and ended, and how much. */
+function CacheUsed() {
+  const { account } = useLauncher()
+  const [downloads, setDownloads] = useState<SteamPcDownload[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const signedIn = account?.user != null
+
+  useEffect(() => {
+    if (!signedIn) return
+    let alive = true
+    const load = () =>
+      window.api.steam
+        .pcDownloads()
+        .then((body) => alive && (setDownloads(body.downloads), setError(null)))
+        .catch((reason) => alive && setError(errorMessage(reason)))
+    void load()
+    const timer = setInterval(load, 30_000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [signedIn])
+
+  return (
+    <section className="flex flex-col gap-2 rounded-lg bg-surface px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-display text-xl font-semibold">Cache used</h2>
+        <p className="text-sm text-muted">Each time a PC got a game from the server</p>
+      </div>
+      {error ? (
+        <p className="py-2 text-sm text-danger">{error}</p>
+      ) : downloads === null ? (
+        <p className="py-2 text-sm text-muted">Loading…</p>
+      ) : downloads.length === 0 ? (
+        <p className="py-2 text-sm text-muted">No PC has downloaded a game from the server yet.</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-line">
+          {downloads.map((item) => {
+            const fromInternet = Math.max(0, item.bytes - item.hit_bytes)
+            return (
+              <GameRow key={item.id} art={item.art} name={item.name}>
+                <span className="flex flex-wrap items-center gap-2 text-xs">
+                  {item.active && <span className="rounded-sm bg-accent-bright px-1.5 py-0.5 font-semibold text-black">Downloading now</span>}
+                  <span className="text-muted">PC {item.client}</span>
+                </span>
+                <Detail label="Started" value={formatDateTime(item.started_at)} />
+                <Detail label={item.active ? 'Last chunk' : 'Finished'} value={formatDateTime(item.finished_at)} />
+                <Detail
+                  label="Size"
+                  value={`${formatBytes(item.bytes)}${fromInternet > 0 ? ` (${formatBytes(item.hit_bytes)} from the cache, ${formatBytes(fromInternet)} from the internet)` : ', all from the cache'}`}
+                />
+              </GameRow>
+            )
+          })}
+        </ul>
+      )}
     </section>
   )
 }
@@ -469,7 +559,8 @@ export function SteamView() {
         </>
       )}
       <Library />
-      {steamStatus && <History status={steamStatus} />}
+      {steamStatus && <LatestUpdates status={steamStatus} />}
+      <CacheUsed />
     </div>
   )
 }

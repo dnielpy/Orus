@@ -15,6 +15,8 @@ export function createSteamApi(request: (call: SteamRequest) => Promise<any>): L
     pause: (itemId) => request({ method: 'POST', path: `queue/items/${encodeURIComponent(itemId)}/pause` }),
     resume: (itemId) => request({ method: 'POST', path: `queue/items/${encodeURIComponent(itemId)}/resume` }),
     cancelCurrent: () => request({ method: 'POST', path: 'current/cancel' }),
+    deleteGame: (appId) => request({ method: 'DELETE', path: `library/${Number(appId)}` }),
+    pcDownloads: () => request({ method: 'GET', path: 'pc-downloads' }),
     settings: (patch) =>
       request({ method: 'PUT', path: 'settings', body: { auto_update: patch.autoUpdate, interval_minutes: patch.intervalMinutes } }),
     login: {
@@ -30,10 +32,10 @@ export function createSteamApi(request: (call: SteamRequest) => Promise<any>): L
 
 /** Only these engine paths can be reached; anything else is refused before it leaves the PC. */
 const ALLOWED = [
-  /^GET (status|library|login|log)$/,
+  /^GET (status|library|login|log|pc-downloads)$/,
   /^POST (library\/check|queue\/(games|updates)|queue\/items\/[0-9a-f]+\/(front|pause|resume)|current\/cancel|login|login\/code|login\/answer|login\/cancel)$/,
   /^PUT (settings|queue\/(games|updates))$/,
-  /^DELETE (queue\/items\/[0-9a-f]+|login)$/
+  /^DELETE (queue\/items\/[0-9a-f]+|login|library\/[0-9]+)$/
 ]
 
 export function isAllowedSteamRequest(call: SteamRequest): boolean {

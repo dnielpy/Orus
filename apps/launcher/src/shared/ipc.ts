@@ -29,6 +29,7 @@ import type {
   PlaySessionRecord,
   SteamLibrary,
   SteamLoginState,
+  SteamPcDownload,
   SteamStatus
 } from './types'
 
@@ -261,6 +262,10 @@ export interface LauncherApi {
     pause(itemId: string): Promise<unknown>
     resume(itemId: string): Promise<unknown>
     cancelCurrent(): Promise<unknown>
+    /** Deletes a game from the cache's disk. */
+    deleteGame(appId: number): Promise<unknown>
+    /** What the PCs downloaded through the cache. */
+    pcDownloads(): Promise<{ downloads: SteamPcDownload[] }>
     settings(patch: { autoUpdate?: boolean; intervalMinutes?: number }): Promise<unknown>
     login: {
       status(): Promise<SteamLoginState>

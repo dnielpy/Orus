@@ -29,6 +29,9 @@ class FakeAccess:
     def prefill_bytes(self, since, until=None) -> int:
         return sum(b for s, b in self.prefill_seconds.items() if s >= since and (until is None or s < until))
 
+    def prefill_internet_bytes_by_minute(self, since, until) -> int:
+        return sum(b for s, b in self.prefill_seconds.items() if since // 60 * 60 <= s <= until)
+
 
 class FakeSteam:
     """The prefill as the scheduler sees it: what runs, how each run ends, the progress, Home Net and the library."""
@@ -503,3 +506,27 @@ def test_queue_file_is_written_atomically(steam) -> None:
 
     assert json.loads((steam.root / "queue.json").read_text())["games"][0]["app_id"] == 570
     assert not (steam.root / "queue.json.tmp").exists()
+
+
+def test_the_last_update_of_each_game_keeps_its_times_and_what_came_from_the_internet(steam) -> None:
+    s = make(steam)
+    s.enqueue("games", 570)
+    tick(s, steam)
+    first_start = state(s)["current"]["started_at"]
+    steam.acc.prefill_seconds[int(steam.clock) + 1] = 300
+    s.cancel_current()
+    steam.end([app("Dota 2", "running")], exit_code=143, cancelled=True)
+    tick(s, steam)
+    s.resume(state(s)["games"][0]["id"])
+    tick(s, steam, 600)
+    steam.acc.prefill_seconds[int(steam.clock) + 1] = 200
+    steam.clock += 60
+    steam.end([app("Dota 2", "downloaded", bytes_=5000)])
+    tick(s, steam)
+
+    latest = s.status(steam.clock)["latest_updates"]
+    assert len(latest) == 1
+    assert latest[0]["app_id"] == 570
+    assert latest[0]["started_at"] == first_start
+    assert latest[0]["downloaded_bytes"] == 500
+    assert latest[0]["game_bytes"] == 5000

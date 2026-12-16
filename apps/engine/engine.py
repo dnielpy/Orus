@@ -119,7 +119,7 @@ def library() -> dict[str, Any]:
 def status() -> dict[str, Any]:
     body = SCHEDULER.status()
     base = STEAM.status()
-    for item in [body["current"], *body["updates"], *body["games"], *body["history"]]:
+    for item in [body["current"], *body["updates"], *body["games"], *body["history"], *body["latest_updates"]]:
         if item and item.get("app_id"):
             item["art"] = art(item["app_id"])
     return {
@@ -179,6 +179,42 @@ def _status(query, body):
 @route("GET", "/library")
 def _library(query, body):
     return library()
+
+
+@route("DELETE", "/library/(?P<app_id>[0-9]+)")
+def _delete_game(query, body, app_id):
+    """Deletes a game from the cache: out of the queue, and its chunks off the disk. Not while it downloads."""
+    app_id = int(app_id)
+    state = SCHEDULER.load()
+    if (state["current"] or {}).get("app_id") == app_id:
+        raise SteamError(409, "It is downloading: pause or remove it from the queue first")
+    for kind in KINDS:
+        for item in state[kind]:
+            if item["app_id"] == app_id:
+                SCHEDULER.remove(item["id"])
+    root = STEAM.cache_root()
+    owners = STEAM.depot_apps(root)
+    others = {
+        app["app_id"]
+        for app in STEAM.library()["apps"]
+        if app["app_id"] and app["app_id"] != app_id and app["state"] in ("up_to_date", "downloaded")
+    }
+    keep = {depot for depot, owner in owners.items() if owner in others}
+    for other, depots in STEAM.manifests(root).items():
+        if other in others:
+            keep.update(depots)
+    infos = STEAM.app_infos(root)
+    for other in others:
+        keep.update((infos.get(other) or {}).get("depots") or [])
+    return STEAM.delete_game(app_id, keep)
+
+
+@route("GET", "/pc-downloads")
+def _pc_downloads(query, body):
+    downloads = STEAM.pc_downloads()
+    for item in downloads:
+        item["art"] = art(item.get("app_id"))
+    return {"downloads": downloads}
 
 
 @route("POST", "/library/check")

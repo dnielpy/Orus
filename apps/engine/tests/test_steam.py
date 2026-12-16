@@ -189,7 +189,12 @@ def test_log_started() -> None:
 
 
 def test_parse_app_info() -> None:
-    assert steam.parse_app_info(APP_INFO) == {"app_id": 570, "name": "Dota 2", "type": "game"}
+    assert steam.parse_app_info(APP_INFO) == {"app_id": 570, "name": "Dota 2", "type": "game", "depots": []}
+    with_depots = APP_INFO.replace(
+        '\t}\n}', '\t}\n\t"depots"\n\t{\n\t\t"571"\n\t\t{\n\t\t\t"manifests" { "public" { "gid" "1" } }\n\t\t}\n'
+        '\t\t"573" { "config" { "oslist" "windows" } }\n\t\t"branches" { "public" { "buildid" "2" } }\n\t}\n}'
+    )
+    assert steam.parse_app_info(with_depots)["depots"] == [571, 573]
     assert steam.parse_app_info("nothing") is None
 
 
@@ -579,3 +584,62 @@ def test_the_check_waits_for_lancache_to_answer(project, monkeypatch) -> None:
     steam.Steam(project, Restarting(), lambda path: {})._check_cache_files(access)
 
     assert access.cached_bytes([571]) == 0
+
+
+def test_pc_downloads_are_one_per_pc_and_game_and_are_kept(project) -> None:
+    root = root_of(project)
+    app_info(project, 570, "Dota 2")
+    (root / "prefill-logs" / "2026-12-03_220000_download.log").write_text(
+        "[10:00:01 PM] Starting Dota 2\n[10:00:02 PM] Depot 381455 will download from CDN x\n"
+        "[10:00:03 PM] Depot 373301 will download from CDN x\n"
+    )
+    now = datetime.now(UTC)
+    (root / "logs" / "access.log").write_text(
+        access_line("192.168.20.50", now - timedelta(hours=2), 100, "HIT", "aa", 381455)
+        + access_line("192.168.20.50", now - timedelta(hours=2) + timedelta(minutes=5), 50, "MISS", "bb", 373301)
+        + access_line("192.168.20.50", now - timedelta(hours=1), 70, "HIT", "cc", 381455)
+        + access_line("192.168.20.60", now - timedelta(minutes=1), 30, "HIT", "dd", 381455)
+        + access_line("172.25.0.1", now - timedelta(minutes=1), 999, "MISS", "ee", 381455)
+    )
+    engine = make(project)
+
+    downloads = engine.pc_downloads()
+
+    assert [(d["client"], d["name"], d["bytes"], d["hit_bytes"], d["active"]) for d in downloads] == [
+        ("192.168.20.60", "Dota 2", 30, 30, True),
+        ("192.168.20.50", "Dota 2", 70, 70, False),
+        ("192.168.20.50", "Dota 2", 150, 100, False),
+    ]
+    # The ones that ended outlive the access log
+    saved = json.loads((root / "pc-downloads.json").read_text())
+    assert len(saved) == 2
+    (root / "logs" / "access.log").write_text("")
+    assert len(make(project).pc_downloads()) == 2
+
+
+def test_deleting_a_game_removes_its_chunks_and_takes_it_off_the_server(project) -> None:
+    root = root_of(project)
+    logged_in(project, [570])
+    app_info(project, 570, "Dota 2")
+    (root / "prefill-logs" / "2026-12-03_220000_download.log").write_text(DOWNLOAD_LOG)
+    manifests = root / "prefill-cache" / "SteamPrefill" / "v1"
+    chunk = "5d54197d8b07598128caa16865f20a53d6de1690"
+    (manifests / "570_570_381455_4134744771105492012.bin").write_bytes(b"\n.\n(" + chunk.encode() + b"\x10\x80")
+    (manifests / "570_570_228988_1.bin").write_bytes(b"\n.\n(" + b"1" * 40)
+    run = FakeRun({**STOPPED, "docker compose": (0, "1 220912\n")})
+    engine = make(project, run)
+    assert {app["name"]: app["state"] for app in engine.library()["apps"]}["Dota 2"] == "downloaded"
+
+    answer = engine.delete_game(570, keep_depots={228988})
+    for _ in range(100):
+        if not engine.deleting():
+            break
+        time.sleep(0.02)
+
+    assert answer["depots"] == [381455]
+    deletes = [call for call in run.calls if "perl" in call]
+    assert deletes and steam.cache_file(381455, bytes.fromhex(chunk)) in deletes[0]
+    assert not any(steam.cache_file(228988, b"1" * 20) in call for call in deletes)
+    dota = {app["name"]: app for app in engine.library()["apps"]}["Dota 2"]
+    assert dota["state"] == "needs_download"
+    assert dota["last_downloaded_at"] is None

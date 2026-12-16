@@ -395,6 +395,9 @@ export interface SteamApp {
   last_downloaded_at: string | null
   art: SteamArt | null
   queue: SteamQueueRef | null
+  /** Being deleted from the cache right now; older engines leave it out. */
+  deleting?: boolean
+  delete_error?: string | null
 }
 
 export interface SteamLibrary {
@@ -449,6 +452,34 @@ export interface SteamHistoryItem {
   art?: SteamArt | null
 }
 
+/** The last download or update of a game that brought something from the internet. */
+export interface SteamLatestUpdate {
+  app_id: number
+  name: string
+  kind: string
+  started_at: string | null
+  finished_at: string | null
+  /** What came from the internet: the update's size. Null when it is not known. */
+  downloaded_bytes: number | null
+  game_bytes: number | null
+  art?: SteamArt | null
+}
+
+/** A PC's download of a game through the cache. */
+export interface SteamPcDownload {
+  id: string
+  client: string
+  app_id: number | null
+  name: string
+  bytes: number
+  /** What the cache already had; the rest came from the internet. */
+  hit_bytes: number
+  started_at: string
+  finished_at: string
+  active: boolean
+  art?: SteamArt | null
+}
+
 export interface SteamStatus {
   active: boolean
   worker: 'idle' | 'scanning' | 'downloading' | 'blocked' | 'waiting_for_internet' | string
@@ -458,6 +489,7 @@ export interface SteamStatus {
   /** The one queue, in the order it runs: updates first, then games. Older engines leave it out. */
   queue?: SteamQueueItem[]
   history: SteamHistoryItem[]
+  latest_updates?: SteamLatestUpdate[]
   settings: { auto_update: boolean; interval_minutes: number }
   last_check: { at: string | null; result: string | null; updates: unknown[]; error: string | null } | null
   next_check_at: string | null
