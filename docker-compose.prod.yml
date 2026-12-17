@@ -106,7 +106,7 @@ services:
   # from the dashboard's button or a terminal), so they are already cached when a PC installs or updates them. Only runs with
   # `run`: the profile keeps `up -d` from starting it.
   prefill:
-    image: orus/steam-lancache-prefill:3.7.2-skipcached
+    image: orus/steam-lancache-prefill:3.7.2-skipcached-exclude
     build:
       context: https://github.com/dnielpy/steam-lancache-prefill.git#orus
       dockerfile: Dockerfile.orus
@@ -121,6 +121,8 @@ services:
       # The prefill's temporary data (manifests, and the library scan's app metadata) in /Cache, kept between runs
       XDG_CACHE_HOME: /Cache
       LANCACHE_CACHE_DIR: /LancacheCache/cache
+      # Depots or DLC apps never kept on the server: Call of Duty's MW4 Free Trial (campaign, multiplayer, DMZ), ~200 GB
+      PREFILL_EXCLUDE: 2790690,5613820,5613830,5358337,5358338
     volumes:
       # The Steam login and the chosen games (selectedAppsToPrefill.json)
       - type: bind
