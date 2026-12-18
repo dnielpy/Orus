@@ -233,8 +233,9 @@ function AppRow({ app, onPc }: { app: SteamApp; onPc: boolean }) {
   const inQueue = queued !== null
   const downloading = queued?.where === 'current'
   const canUpdate = !inQueue && (app.state === 'up_to_date' || app.state === 'downloaded')
-  const badge = app.deleting ? 'Deleting…' : downloading ? 'Downloading' : inQueue ? 'In queue' : STATE_LABELS[app.state]
-  const tone = app.deleting ? 'bg-danger/20 text-danger' : inQueue ? 'bg-accent-bright text-black' : STATE_COLORS[app.state]
+  const paused = queued?.status === 'paused'
+  const badge = app.deleting ? 'Deleting…' : downloading ? 'Downloading' : paused ? 'Paused' : inQueue ? 'In queue' : STATE_LABELS[app.state]
+  const tone = app.deleting ? 'bg-danger/20 text-danger' : paused ? 'bg-warn/20 text-warn' : inQueue ? 'bg-accent-bright text-black' : STATE_COLORS[app.state]
 
   async function remove() {
     const ok = await confirm({
@@ -497,6 +498,19 @@ export function SteamView() {
     const timer = setInterval(() => void loadSteam('library'), 3_000)
     return () => clearInterval(timer)
   }, [signedIn, deleting, loadSteam])
+
+  // The list's badges (Downloading, Paused, In queue) come with the library: reload it as soon as the job running or
+  // the queue changes, so a paused or finished job never keeps saying Downloading for up to a minute
+  const queueKey = steamStatus
+    ? [
+        steamStatus.current?.id ?? '',
+        ...(steamStatus.queue ?? [...steamStatus.updates, ...steamStatus.games]).map((item) => `${item.id}:${item.status}`)
+      ].join(',')
+    : null
+  useEffect(() => {
+    if (!signedIn || queueKey === null) return
+    void loadSteam('library')
+  }, [signedIn, queueKey, loadSteam])
 
   useEffect(() => {
     if (!signedIn) return
